@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Live-Dienst</title>
+<style>
+  :root {
+    --gruen: #00843D; --gruen-dunkel: #005C2B; --gruen-hell: #C8EFD3; --auf-gruen: #fff;
+    --bg: #ffffff; --fl: #EFF3EE; --fl2: #E3E9E2; --text: #181D19; --leise: #5b645b; --linie: #C1C9BF;
+    --rot: #B3261E; --gelb: #8a5a00; --gelb-bg: #FFF1C2; --ok: #00843D;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --gruen: #00843D; --gruen-dunkel: #00522A; --gruen-hell: #00522A; --auf-gruen: #fff;
+      --bg: #101410; --fl: #1C211C; --fl2: #272B26; --text: #DFE4DD; --leise: #A9B2A7; --linie: #414941;
+      --rot: #FFB4AB; --gelb: #FFD54F; --gelb-bg: #3a3000; --ok: #6EDB8F;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { background: var(--gruen); color: var(--auf-gruen); padding: 14px 16px 16px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header .sub { opacity: .9; font-size: 14px; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 16px 32px; }
+  .karte { background: var(--fl); border-radius: 16px; padding: 14px 16px; margin: 0 0 12px; }
+  .status { background: var(--gruen-hell); }
+  @media (prefers-color-scheme: dark) { .status { background: #00522A; } }
+  .label { font-size: 13px; font-weight: 600; color: var(--leise); text-transform: none; }
+  .status .label { color: inherit; opacity: .8; }
+  .gross { font-size: 26px; font-weight: 800; line-height: 1.2; margin: 2px 0; }
+  .mittel { font-size: 17px; font-weight: 600; }
+  .klein { font-size: 13px; color: var(--leise); }
+  .badge { display: inline-block; min-width: 38px; text-align: center; padding: 1px 7px; border-radius: 6px;
+    background: var(--gruen); color: #fff; font-weight: 700; font-size: 13px; margin-right: 6px; }
+  .badge.leer { background: var(--linie); color: var(--text); }
+  .rt { font-weight: 700; font-size: 13px; padding: 0 6px; border-radius: 6px; white-space: nowrap; }
+  .rt.ok { color: var(--ok); }
+  .rt.spaet { color: var(--gelb); background: var(--gelb-bg); }
+  .rt.aus { color: #fff; background: var(--rot); }
+  ul.halte { list-style: none; margin: 6px 0 0; padding: 0; }
+  ul.halte li { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--linie); align-items: baseline; }
+  ul.halte li:last-child { border-bottom: 0; }
+  .zeit { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 48px; }
+  .name { flex: 1; min-width: 0; }
+  .vorbei { opacity: .45; }
+  .jetzt { color: var(--gruen); font-weight: 700; }
+  input[type=search] { width: 100%; font: inherit; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--linie); background: var(--bg); color: var(--text); }
+  details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .fahrt { padding: 8px 0; border-bottom: 1px solid var(--linie); }
+  .fahrt:last-child { border-bottom: 0; }
+  .fehler { color: var(--rot); }
+  footer { font-size: 12px; color: var(--leise); margin-top: 16px; }
+  .balken { height: 6px; background: var(--fl2); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .balken > div { height: 100%; background: var(--gruen); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titel">Live-Dienst</h1>
+  <div class="sub" id="untertitel">wird geladen …</div>
+</header>
+<main id="inhalt">
+  <div class="karte">Dienst wird geladen …</div>
+</main>
+<script>
+"use strict";
+// Live-Dienst: Die Daten stecken im Link hinter dem „#“ (komprimiert) und werden nie an einen Server
+// geschickt. Echtzeit kommt direkt vom VBB (v6.vbb.transport.rest).
+const API = "https://v6.vbb.transport.rest";
+const TZ = "Europe/Berlin";
+let D = null;            // Dienstdaten
+let Y, M, T;             // Datum des Dienstes
+let rt = {};             // Echtzeit je Fahrt-Index
+let suche = "";
+let rtFehler = "";
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const teile = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function berlin(date) {
+  const p = {}; for (const x of teile.formatToParts(date)) p[x.type] = x.value;
+  return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour % 24, mi: +p.minute, s: +p.second };
+}
+/** Minuten seit Mitternacht des Diensttags (Berliner Zeit), mit Sekundenanteil */
+function jetztMin() {
+  const b = berlin(new Date());
+  const tage = (Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(Y, M - 1, T)) / 864e5;
+  return tage * 1440 + b.h * 60 + b.mi + b.s / 60;
+}
+/** Zeitpunkt (Date) für Minute m des Diensttags in Berliner Zeit */
+function zeitpunkt(m) {
+  const soll = Date.UTC(Y, M - 1, T, 0, m);
+  let t = soll;
+  for (let i = 0; i < 3; i++) { const b = berlin(new Date(t)); t += soll - Date.UTC(b.y, b.m - 1, b.d, b.h, b.mi); }
+  return new Date(t);
+}
+const uhr = m => { const r = ((Math.round(m) % 1440) + 1440) % 1440; return String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0"); };
+const dauer = min => min < 60 ? `${Math.round(min)} Min` : `${Math.floor(min / 60)} h ${Math.round(min % 60)} Min`;
+const name = i => D.s[i] ? D.s[i][0] : "?";
+const normLinie = s => String(s || "").toUpperCase().replace(/BUS/g, "").replace(/\s/g, "");
+
+async function entpacke(code) {
+  const b64 = code.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((code.length + 3) % 4);
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const strom = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return JSON.parse(await new Response(strom).text());
+}
+
+// ───────── Stand laut Plan ─────────
+function stand(now) {
+  const f = D.f;
+  for (let i = 0; i < f.length; i++) {
+    const ab = f[i].h[0][1], an = f[i].h[f[i].h.length - 1][1];
+    if (now >= ab && now < an) return { art: "fahrt", i };
+    const naechste = f[i + 1];
+    if (now >= an && naechste && now < naechste.h[0][1]) return { art: "warten", i, n: i + 1 };
+  }
+  if (now < D.b) return { art: "vorher" };
+  if (now < f[0].h[0][1]) return { art: "beginn", n: 0 };
+  if (now >= D.e) return { art: "ende" };
+  return { art: "schluss" };
+}
+function uebernahmeUm(m) { return (D.u || []).find(u => Math.abs(u[1] - m) <= 1); }
+
+// ───────── Echtzeit ─────────
+function rtFuer(fi, hi) {
+  const r = rt[fi]; if (!r || !r.halte) return null;
+  return r.halte[hi] ?? null;
+}
+function rtText(sek, ausfall) {
+  if (ausfall) return `<span class="rt aus">fällt aus</span>`;
+  if (sek == null) return "";
+  const min = Math.round(sek / 60);
+  if (min <= 0) return `<span class="rt ok">pünktlich</span>`;
+  return `<span class="rt spaet">+${min}</span>`;
+}
+function speicherLesen(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function speicherSchreiben(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* egal */ } }
+
+async function holeJson(url) {
+  const r = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+async function haltId(si) {
+  const [n, q] = D.s[si];
+  const k = "wk-vbb:" + n;
+  const gemerkt = speicherLesen(k);
+  if (gemerkt) return gemerkt;
+  const liste = await holeJson(`${API}/locations?query=${encodeURIComponent(q)}&results=6&stops=true&addresses=false&poi=false&language=de`);
+  const inPotsdam = h => h.location && h.location.latitude > 52.25 && h.location.latitude < 52.55 && h.location.longitude > 12.75 && h.location.longitude < 13.35;
+  const stops = (Array.isArray(liste) ? liste : []).filter(h => h.type === "stop" || h.type === "station");
+  const best = stops.find(h => /potsdam/i.test(h.name) && inPotsdam(h)) || stops.find(inPotsdam) || stops[0];
+  if (!best) throw new Error("Haltestelle nicht gefunden");
+  speicherSchreiben(k, best.id);
+  return best.id;
+}
+async function ladeEchtzeit(fi) {
+  const f = D.f[fi];
+  if (!f || f.x) return;
+  try {
+    const [si, ab] = f.h[0];
+    const id = await haltId(si);
+    const von = zeitpunkt(ab - 5).toISOString();
+    const dep = await holeJson(`${API}/stops/${encodeURIComponent(id)}/departures?when=${encodeURIComponent(von)}&duration=40&results=100&remarks=false&linesOfStops=false&language=de`);
+    const liste = Array.isArray(dep) ? dep : (dep.departures || []);
+    const soll = zeitpunkt(ab).getTime();
+    const treffer = liste.find(x => normLinie(x.line && x.line.name) === normLinie(f.l) &&
+      x.plannedWhen && Math.abs(Date.parse(x.plannedWhen) - soll) < 61000);
+    if (!treffer) { rt[fi] = { nicht: true, zeit: Date.now() }; return; }
+    const ergebnis = { zeit: Date.now(), ausfall: !!treffer.cancelled, halte: {} };
+    ergebnis.halte[0] = treffer.cancelled ? { aus: true } : { sek: treffer.delay };
+    if (treffer.tripId) {
+      try {
+        const t = await holeJson(`${API}/trips/${encodeURIComponent(treffer.tripId)}?stopovers=true&remarks=false&polyline=false&language=de`);
+        const stops = ((t.trip || t).stopovers) || [];
+        let p = 0;
+        f.h.forEach(([, m], hi) => {
+          const sollH = zeitpunkt(m).getTime();
+          for (let j = p; j < stops.length; j++) {
+            const s = stops[j];
+            const pd = s.plannedDeparture ? Date.parse(s.plannedDeparture) : null;
+            const pa = s.plannedArrival ? Date.parse(s.plannedArrival) : null;
+            const letzter = hi === f.h.length - 1;
+            const passt = (pa != null && Math.abs(pa - sollH) < 61000) || (pd != null && Math.abs(pd - sollH) < 61000);
+            if (passt) {
+              const sek = letzter ? (s.arrivalDelay ?? s.departureDelay) : (s.departureDelay ?? s.arrivalDelay);
+              ergebnis.halte[hi] = s.cancelled ? { aus: true } : { sek: sek ?? null };
+              p = j + 1;
+              break;
+            }
+          }
+        });
+      } catch (e) { /* nur Abfahrt bekannt */ }
+    }
+    rt[fi] = ergebnis;
+    rtFehler = "";
+  } catch (e) {
+    rtFehler = "Echtzeit gerade nicht abrufbar";
+  }
+}
+async function echtzeitRunde() {
+  if (!D) return;
+  const now = jetztMin();
+  const st = stand(now);
+  if (st.art === "ende" || st.art === "schluss") return;
+  const ziele = new Set();
+  if (st.art === "fahrt") ziele.add(st.i);
+  // nächste Linienfahrt, wenn sie in der nächsten Stunde beginnt
+  const n = st.art === "fahrt" ? st.i + 1 : (st.n ?? 0);
+  for (let i = n; i < D.f.length && i <= n + 2; i++) {
+    const beginn = D.f[i].h[0][1];
+    if (!D.f[i].x && beginn >= now - 1 && beginn - now < 60) { ziele.add(i); break; }
+  }
+  for (const i of ziele) await ladeEchtzeit(i);
+  zeichne();
+}
+
+// ───────── Anzeige ─────────
+function fahrtName(f) { return f.x ? "Leerfahrt" : `Linie ${esc(f.l)}`; }
+function badge(f) { return f.x ? `<span class="badge leer">Leer</span>` : `<span class="badge">${esc(f.l)}</span>`; }
+
+function statusKarte(now) {
+  const st = stand(now);
+  const f = D.f;
+  let label = "", gross = "", text = "", extra = "";
+  if (st.art === "vorher") {
+    label = "Noch nicht im Dienst";
+    gross = `Beginn ${uhr(D.b)}`;
+    text = `in ${dauer(D.b - now)} · erste Fahrt ${uhr(f[0].h[0][1])} ab ${esc(name(f[0].h[0][0]))}`;
+  } else if (st.art === "beginn") {
+    label = "Dienst hat begonnen";
+    gross = `Gleich geht's los`;
+    text = `${fahrtName(f[0])} ab ${uhr(f[0].h[0][1])} · ${esc(name(f[0].h[0][0]))}`;
+  } else if (st.art === "fahrt") {
+    const fa = f[st.i];
+    const letzter = fa.h[fa.h.length - 1];
+    label = fa.x ? "Leerfahrt (ohne Fahrgäste)" : `Unterwegs · ${fahrtName(fa)}`;
+    gross = `→ ${esc(name(letzter[0]))}`;
+    const anRt = rtFuer(st.i, fa.h.length - 1);
+    text = `an ${uhr(letzter[1])} ${anRt ? rtText(anRt.sek, anRt.aus) : ""}`;
+    // zuletzt / nächster Halt
+    let k = fa.h.findIndex(h => h[1] > now);
+    if (k > 0) {
+      const nh = fa.h[k], vh = fa.h[k - 1];
+      const r = rtFuer(st.i, k);
+      extra = `<div class="klein">Zuletzt ${esc(name(vh[0]))} (${uhr(vh[1])}) · nächster Halt <b>${esc(name(nh[0]))}</b> ${uhr(nh[1])} ${r ? rtText(r.sek, r.aus) : ""}</div>`;
+      const anteil = Math.min(1, Math.max(0, (now - fa.h[0][1]) / Math.max(1, letzter[1] - fa.h[0][1])));
+      extra += `<div class="balken"><div style="width:${(anteil * 100).toFixed(0)}%"></div></div>`;
+    }
+  } else if (st.art === "warten") {
+    const vor = f[st.i], nf = f[st.n];
+    const u = uebernahmeUm(nf.h[0][1]);
+    const ort = name(vor.h[vor.h.length - 1][0]);
+    if (u && u[1] >= vor.h[vor.h.length - 1][1] && D.u.indexOf(u) > 0) {
+      label = "Buswechsel";
+      gross = `Weiter um ${uhr(nf.h[0][1])}`;
+      text = `übernimmt einen anderen Bus an ${esc(name(u[0]))}`;
+    } else {
+      label = `Wartezeit an ${esc(ort)}`;
+      gross = `Weiter um ${uhr(nf.h[0][1])}`;
+      text = `noch ${dauer(nf.h[0][1] - now)} · dann ${fahrtName(nf)} → ${esc(name(nf.h[nf.h.length - 1][0]))}`;
+    }
+    const r = rtFuer(st.n, 0);
+    if (r) text += ` ${rtText(r.sek, r.aus)}`;
+  } else if (st.art === "schluss") {
+    label = "Letzte Fahrt geschafft";
+    gross = `Feierabend um ${uhr(D.e)}`;
+  } else {
+    label = "Dienst beendet";
+    gross = "Feierabend 🎉";
+    text = `seit ${uhr(D.e)}`;
+  }
+  return `<section class="karte status">
+    <div class="label">${label}</div>
+    <div class="gross">${gross}</div>
+    <div class="mittel">${text}</div>${extra}
+  </section>`;
+}
+
+/** Alle Halte mit Fahrt-Index, Halte-Index und Minute */
+function alleHalte() {
+  const aus = [];
+  D.f.forEach((f, fi) => f.h.forEach(([si, m], hi) => aus.push({ f, fi, hi, si, m })));
+  return aus;
+}
+
+function naechsteHalte(now) {
+  const liste = alleHalte().filter(x => !x.f.x && x.m >= now - 0.5).slice(0, 8);
+  if (!liste.length) return "";
+  const zeilen = liste.map(x => {
+    const r = rtFuer(x.fi, x.hi);
+    const ende = x.hi === x.f.h.length - 1;
+    return `<li><span class="zeit">${uhr(x.m)}</span><span class="name">${badge(x.f)}${esc(name(x.si))}${ende ? ' <span class="klein">(an)</span>' : ""}</span>${r ? rtText(r.sek, r.aus) : ""}</li>`;
+  }).join("");
+  return `<section class="karte"><div class="label">Nächste Halte</div><ul class="halte">${zeilen}</ul></section>`;
+}
+
+function suchKarte(now) {
+  let ergebnis = "";
+  const s = suche.trim().toLowerCase();
+  if (s) {
+    const treffer = alleHalte().filter(x => !x.f.x && x.hi < x.f.h.length - 1 && name(x.si).toLowerCase().includes(s));
+    ergebnis = treffer.length ? `<ul class="halte">${treffer.map(x => {
+      const ziel = name(x.f.h[x.f.h.length - 1][0]);
+      const r = rtFuer(x.fi, x.hi);
+      return `<li class="${x.m < now ? "vorbei" : ""}"><span class="zeit">${uhr(x.m)}</span><span class="name">${badge(x.f)}${esc(name(x.si))} <span class="klein">→ ${esc(ziel)}</span></span>${r ? rtText(r.sek, r.aus) : ""}</li>`;
+    }).join("")}</ul>` : `<div class="klein">Keine Abfahrt an dieser Haltestelle.</div>`;
+  }
+  return `<section class="karte"><div class="label">Wann kommt der Bus an meiner Haltestelle?</div>
+    <input type="search" id="suche" placeholder="Haltestelle, z. B. Griebnitzsee" value="${esc(suche)}" autocomplete="off">
+    <div id="suchergebnis">${ergebnis}</div></section>`;
+}
+
+function dienstKarte(now) {
+  const fahrten = D.f.map((f, fi) => {
+    const ab = f.h[0], an = f.h[f.h.length - 1];
+    const vorbei = an[1] < now;
+    const laeuft = ab[1] <= now && now < an[1];
+    const u = uebernahmeUm(ab[1]);
+    const wechsel = u && D.u.indexOf(u) > 0 ? `<div class="klein">— Buswechsel an ${esc(name(u[0]))} —</div>` : "";
+    return `${wechsel}<div class="fahrt ${vorbei ? "vorbei" : ""} ${laeuft ? "jetzt" : ""}">${badge(f)}
+      <span class="zeit">${uhr(ab[1])}</span> ${esc(name(ab[0]))} → <span class="zeit">${uhr(an[1])}</span> ${esc(name(an[0]))}</div>`;
+  }).join("");
+  return `<section class="karte"><details><summary>Ganzer Dienst (${D.f.filter(f => !f.x).length} Fahrten)</summary>${fahrten}</details></section>`;
+}
+
+function zeichne() {
+  if (!D) return;
+  const now = jetztMin();
+  const aktiv = document.activeElement && document.activeElement.id === "suche";
+  const pos = aktiv ? document.activeElement.selectionStart : null;
+  const offen = document.querySelector("details")?.open;
+  document.getElementById("inhalt").innerHTML =
+    statusKarte(now) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
+    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr</footer>`;
+  if (offen) document.querySelector("details").open = true;
+  const feld = document.getElementById("suche");
+  feld.addEventListener("input", e => { suche = e.target.value; zeichne(); });
+  if (aktiv) { feld.focus(); try { feld.setSelectionRange(pos, pos); } catch (e) {} }
+}
+
+async function start() {
+  const hash = location.hash.slice(1);
+  const inhalt = document.getElementById("inhalt");
+  if (!hash.startsWith("1.")) {
+    document.getElementById("untertitel").textContent = "kein Dienst im Link";
+    inhalt.innerHTML = `<div class="karte">Dieser Link enthält keinen Dienst. Bitte den Link aus der Wagenkarten-App vollständig öffnen.</div>`;
+    return;
+  }
+  try {
+    D = await entpacke(hash.slice(2));
+  } catch (e) {
+    inhalt.innerHTML = `<div class="karte fehler">Der Link ist unvollständig oder dieser Browser ist zu alt (${esc(e.message)}).</div>`;
+    return;
+  }
+  [Y, M, T] = D.d.split("-").map(Number);
+  const tag = new Date(Date.UTC(Y, M - 1, T)).toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "2-digit", timeZone: "UTC" });
+  document.getElementById("titel").textContent = D.nm ? `${D.nm} – Live-Dienst` : "Live-Dienst";
+  document.title = D.nm ? `${D.nm} – Live-Dienst` : "Live-Dienst";
+  document.getElementById("untertitel").textContent = `${tag} · ${uhr(D.b)}–${uhr(D.e)} Uhr`;
+  zeichne();
+  setInterval(zeichne, 20000);
+  echtzeitRunde();
+  setInterval(echtzeitRunde, 60000);
+}
+window.addEventListener("hashchange", () => location.reload());
+start();
+</script>
+</body>
+</html>
