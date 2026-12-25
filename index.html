@@ -351,6 +351,7 @@ function punktAufWeg(weg, a, b, t) {
 function busPosition(fi, st, now) {
   const r = rt[fi];
   if (!r || !r.weg || !r.wegIdx) return null;
+  if (st.art === "beginn") return r.weg[0];                                       // Dienst läuft, wartet auf die erste Fahrt
   if (st.art === "warten") {
     const vor = D.f[st.i];
     return vor.h[vor.h.length - 1][0] === D.f[fi].h[0][0] ? r.weg[0] : null;   // wartet an der Starthaltestelle
@@ -393,13 +394,24 @@ function ladeLeaflet() {
 let KARTE = null;   // { div, map, ebene, fahrt } – bleibt beim Neuzeichnen erhalten
 function karteHtml(st) {
   const fi = kartenFahrt(st);
-  const r = fi != null ? rt[fi] : null;
-  if (!r || !r.weg || r.weg.length < 2) return "";
+  if (fi == null || !D.f[fi]) return "";
+  const r = rt[fi];
   const f = D.f[fi];
-  const titel = st.art === "fahrt" ? "Linienweg jetzt" : "Linienweg der nächsten Fahrt";
-  return `<section class="karte"><div class="label">${titel} · ${fahrtName(f)} → ${esc(name(f.h[f.h.length - 1][0]))}</div>
-    <div id="kartenPlatz"></div>
-    <div class="klein" style="margin-top:6px">Bus-Schild = ungefähre Position laut Fahrplan und Echtzeit, keine GPS-Ortung.${st.art === "fahrt" && rt[fi + 1] && rt[fi + 1].weg ? " Gestrichelt: die Fahrt danach." : ""}</div></section>`;
+  const ab = f.h[0][1];
+  const imDienst = st.art === "fahrt" || st.art === "warten" || st.art === "beginn";
+  const wann = tageBisDienst() > 0 ? `${tagKurz(Y, M, T)}, ab ${uhr(ab)}` : `ab ${uhr(ab)}`;
+  const titel = st.art === "fahrt" ? "Linienweg jetzt"
+    : st.art === "warten" ? `Nächste Fahrt · ${wann}` : `Erste Fahrt · ${wann}`;
+  const kopf = `<div class="label">${titel} · ${fahrtName(f)} → ${esc(name(f.h[f.h.length - 1][0]))}</div>`;
+  if (!r || !r.weg || r.weg.length < 2) {
+    const text = !r ? (rtFehler ? "Der Linienweg ist gerade nicht abrufbar." : "Linienweg wird geladen …")
+      : "Für diese Fahrt liefert der VBB keinen Linienweg.";
+    return `<section class="karte">${kopf}<div class="klein" style="margin-top:6px">${text}</div></section>`;
+  }
+  const hinweis = imDienst ? "Bus-Schild = ungefähre Position laut Fahrplan und Echtzeit, keine GPS-Ortung."
+    : "Die Position des Busses erscheint, sobald der Dienst läuft.";
+  return `<section class="karte">${kopf}<div id="kartenPlatz"></div>
+    <div class="klein" style="margin-top:6px">${hinweis}${st.art === "fahrt" && rt[fi + 1] && rt[fi + 1].weg ? " Gestrichelt: die Fahrt danach." : ""}</div></section>`;
 }
 async function karteZeichnen(st, now) {
   const platz = document.getElementById("kartenPlatz");
@@ -446,6 +458,12 @@ async function echtzeitRunde() {
   const now = jetztMin();
   const st = stand(now);
   if (st.art === "ende" || st.art === "schluss") return;
+  // Linienweg für die Karte: die angezeigte Fahrt immer laden (auch Tage im Voraus), „nicht gefunden“ nach 10 Min neu
+  const kf = kartenFahrt(st);
+  if (kf != null && D.f[kf] && (!rt[kf] || (rt[kf].nicht && Date.now() - rt[kf].zeit > 600000))) {
+    await ladeEchtzeit(kf);
+    zeichne();
+  }
   const ziele = new Set();
   if (st.art === "fahrt") ziele.add(st.i);
   // nächste Linienfahrt, wenn sie in der nächsten Stunde beginnt
