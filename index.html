@@ -79,6 +79,7 @@
   .chip { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 6px; background: var(--gruen); color: #fff;
     margin-left: 6px; white-space: nowrap; }
   .tagdetails { padding: 0 0 10px; }
+  ul.woche > li > .tagzeile + .tagzeile { padding-top: 0; }
 </style>
 </head>
 <body>
@@ -502,54 +503,73 @@ function kw(ms) {
 }
 const isoTag = ms => new Date(ms).toISOString().slice(0, 10);
 /** Fahrten eines Dienstes (für die aufgeklappte Zeile) */
-function fahrtenVon(d) {
+function fahrtenVon(d, nur) {
   const nm = si => esc(d.s[si] ? d.s[si][0] : "?");
-  return d.f.map(f => {
+  return d.f.filter(nur || (() => true)).map(f => {
     const ab = f.h[0], an = f.h[f.h.length - 1];
     const u = (d.u || []).find(x => Math.abs(x[1] - ab[1]) <= 1 && x[0] === ab[0]);
     const wechsel = u && d.u.indexOf(u) > 0 ? `<div class="klein">— Buswechsel an ${nm(u[0])} —</div>` : "";
     return `${wechsel}<div class="fahrt">${badge(f)}<span class="zeit">${uhr(ab[1])}</span> ${nm(ab[0])} → <span class="zeit">${uhr(an[1])}</span> ${nm(an[0])}</div>`;
   }).join("");
 }
+/** Fahrten, die nach Mitternacht enden (Nachtteil eines Dienstes) */
+const nachMitternacht = f => f.h[f.h.length - 1][1] > 1440;
+
+/** Eine Tageszeile der Wochenansicht. Teile: Nachtdienst vom Vortag (aufklappbar), eigener Dienst (aufklappbar)
+ *  bzw. frei/Urlaub/…; jeder aufklappbare Teil hat seinen eigenen Schlüssel in offenerTag. */
 function tagZeile(ms, heute, jetzt) {
   const datum = isoTag(ms);
   const [y, m, t] = datum.split("-").map(Number);
   const label = ms === heute ? "Heute" : ms === heute + 864e5 ? "Morgen" : tagKurz(y, m, t);
+  const teile = [];
+
   // Dienst vom Vortag, der über Mitternacht in diesen Tag hineinreicht (z. B. Silvester 20:03–05:13)
   const vor = (FEST.plan.l || []).find(x => x.d === isoTag(ms - 864e5) && x.e > 1440);
-  let nacht = "";
   if (vor) {
     const [vy, vm, vt] = vor.d.split("-").map(Number);
     const vEnde = zeitpunktAm(vy, vm, vt, vor.e).getTime();
     const laeuftNoch = jetzt >= zeitpunktAm(y, m, t, 0).getTime() && jetzt < vEnde;
-    // Linien der Fahrten, die nach Mitternacht noch laufen
-    const nachtLinien = linienText({ f: vor.f.filter(f => f.h[f.h.length - 1][1] > 1440) });
-    nacht = `<span class="klein ${jetzt >= vEnde ? "vorbei" : ""}">🌙 bis ${uhr(vor.e)} Uhr noch im Dienst (Nachtdienst vom Vortag)` +
-      `${nachtLinien ? `<br>nach Mitternacht: ${esc(nachtLinien)}` : ""}</span>` +
-      (laeuftNoch ? `<span class="chip">läuft</span>` : "");
+    const nachtLinien = linienText({ f: vor.f.filter(nachMitternacht) });
+    teile.push({
+      schluessel: datum + "|nacht",
+      vorbei: jetzt >= vEnde,
+      inhalt: `<span class="klein">🌙 Nachtdienst vom Vortag</span>${laeuftNoch ? `<span class="chip">läuft</span>` : ""}<br>` +
+        `<b>bis ${uhr(vor.e)} Uhr</b>${nachtLinien ? `<br><span class="klein">nach Mitternacht: ${esc(nachtLinien)}</span>` : ""}`,
+      details: () => fahrtenVon(vor, nachMitternacht),
+    });
   }
+
   const d = (FEST.plan.l || []).find(x => x.d === datum);
   if (d) {
     const beginn = zeitpunktAm(y, m, t, d.b).getTime(), ende = zeitpunktAm(y, m, t, d.e).getTime();
     const chip = jetzt >= beginn && jetzt < ende ? `<span class="chip">läuft</span>` : "";
-    const vorbei = jetzt >= ende;
-    const linien = linienText(d);
-    const offen = offenerTag === datum;
-    return `<li><button class="tagzeile ${vorbei ? "vorbei" : ""}" data-tag="${datum}">
-        <span class="tag">${label}</span>
-        <span class="name">${nacht ? nacht + "<br>" : ""}<b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>
-          <span class="klein">${esc(linien)}</span></span>
-        <span class="pfeil">${offen ? "▾" : "›"}</span></button>
-      ${offen ? `<div class="tagdetails">${fahrtenVon(d)}</div>` : ""}</li>`;
+    teile.push({
+      schluessel: datum,
+      vorbei: jetzt >= ende,
+      inhalt: `<b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>` +
+        `<span class="klein">${esc(linienText(d))}</span>`,
+      details: () => fahrtenVon(d),
+    });
+  } else {
+    const x = (FEST.plan.x || []).find(e => e[0] === datum);
+    let was = vor ? "" : `<span class="klein">keine Angabe</span>`;
+    if (x) {
+      const [, a, txt] = x;
+      was = a === "D" ? `<b>Dienst ${esc(ohneNummer(txt))}</b><br><span class="klein">Fahrten nicht bekannt</span>`
+        : tagArtText(a, txt);
+    }
+    if (was) teile.push({ inhalt: was });
   }
-  const x = (FEST.plan.x || []).find(e => e[0] === datum);
-  let was = nacht ? "" : `<span class="klein">keine Angabe</span>`;
-  if (x) {
-    const [, a, txt] = x;
-    was = a === "D" ? `<b>Dienst ${esc(ohneNummer(txt))}</b><br><span class="klein">Fahrten nicht bekannt</span>`
-      : tagArtText(a, txt);
-  }
-  return `<li><div class="tagzeile"><span class="tag">${label}</span><span class="name">${[was, nacht].filter(Boolean).join("<br>")}</span></div></li>`;
+
+  const html = teile.map((teil, i) => {
+    const tag = `<span class="tag">${i === 0 ? label : ""}</span>`;
+    if (!teil.schluessel) return `<div class="tagzeile">${tag}<span class="name">${teil.inhalt}</span></div>`;
+    const offen = offenerTag === teil.schluessel;
+    return `<button class="tagzeile ${teil.vorbei ? "vorbei" : ""}" data-tag="${teil.schluessel}">${tag}
+        <span class="name">${teil.inhalt}</span><span class="pfeil">${offen ? "▾" : "›"}</span></button>
+      ${offen ? `<div class="tagdetails">${teil.details()}</div>` : ""}`;
+  }).join("");
+  return `<li>${html}</li>`;
 }
 function wocheKarten() {
   const b = berlin(new Date());
