@@ -177,6 +177,8 @@ function stand(now) {
   return { art: "schluss" };
 }
 function uebernahmeUm(m) { return (D.u || []).find(u => Math.abs(u[1] - m) <= 1); }
+/** Leerfahrten zeigt die Seite nicht (Wunsch des Fahrers) – sie werden gleich beim Laden entfernt */
+function ohneLeer(d) { d.f = (d.f || []).filter(f => !f.x); return d; }
 
 // ───────── Echtzeit ─────────
 /** Echtzeit gilt nur, solange sie frisch ist (älter als 3 Min → nur noch Sollzeiten) */
@@ -359,6 +361,11 @@ function statusKarte(now) {
       label = "Buswechsel";
       gross = `Weiter um ${uhr(nf.h[0][1])}`;
       text = `übernimmt einen anderen Bus an ${esc(name(u[0]))}`;
+    } else if (nf.h[0][0] !== vor.h[vor.h.length - 1][0]) {
+      // die nächste Fahrt beginnt woanders (dazwischen lag eine Leerfahrt)
+      label = "Pause zwischen zwei Fahrten";
+      gross = `Weiter um ${uhr(nf.h[0][1])}`;
+      text = `ab ${esc(name(nf.h[0][0]))} · noch ${dauer(nf.h[0][1] - now)} · dann ${fahrtName(nf)} → ${esc(name(nf.h[nf.h.length - 1][0]))}`;
     } else {
       label = `Wartezeit an ${esc(ort)}`;
       gross = `Weiter um ${uhr(nf.h[0][1])}`;
@@ -453,7 +460,7 @@ function dienstKarte(now) {
     return `${wechsel}<div class="fahrt ${vorbei ? "vorbei" : ""} ${laeuft ? "jetzt" : ""}">${badge(f)}
       <span class="zeit">${uhr(ab[1])}</span> ${esc(name(ab[0]))} → <span class="zeit">${uhr(an[1])}</span> ${esc(name(an[0]))}</div>`;
   }).join("");
-  return `<section class="karte"><details><summary>Ganzer Dienst (${D.f.filter(f => !f.x).length} Fahrten)</summary>${fahrten}</details></section>`;
+  return `<section class="karte"><details><summary>Ganzer Dienst (${D.f.length} Fahrten)</summary>${fahrten}</details></section>`;
 }
 
 /** „Linie 696“ bzw. „Linien 696, 690“ eines Dienstes – die Dienstnummer zeigt die Seite bewusst nicht */
@@ -650,6 +657,7 @@ async function ladeFest() {
   } catch (e) { throw new Error("weg"); }
   const strom = new Blob([roh]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
   FEST.plan = JSON.parse(await new Response(strom).text());
+  FEST.plan.l = (FEST.plan.l || []).map(ohneLeer).filter(d => d.f.length);
   FEST.geladen = Date.now();
 }
 /** laufender Dienst (bis 30 Min nach Feierabend) oder der nächste */
@@ -729,7 +737,8 @@ async function start() {
     return;
   }
   try {
-    D = await entpacke(hash.slice(2));
+    D = ohneLeer(await entpacke(hash.slice(2)));
+    if (!D.f.length) throw new Error("keine Linienfahrten");
   } catch (e) {
     inhalt.innerHTML = `<div class="karte fehler">Der Link ist unvollständig oder dieser Browser ist zu alt (${esc(e.message)}).</div>`;
     return;
