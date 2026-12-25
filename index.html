@@ -47,6 +47,13 @@
   .zeit { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 48px; }
   .name { flex: 1; min-width: 0; }
   .vorbei { opacity: .45; }
+  ul.halte li.zw { padding: 5px 0; font-size: 15px; color: var(--leise); }
+  ul.halte li.zw .zeit { font-weight: 500; }
+  .punkt { display: inline-block; min-width: 38px; margin-right: 6px; text-align: center; }
+  .punkt::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--linie); vertical-align: middle; }
+  button.mehr { margin-top: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--ok);
+    background: none; border: 0; padding: 6px 0; cursor: pointer; }
   .jetzt { color: var(--gruen); font-weight: 700; }
   input[type=search] { width: 100%; font: inherit; padding: 10px 12px; border-radius: 10px;
     border: 1px solid var(--linie); background: var(--bg); color: var(--text); }
@@ -77,6 +84,7 @@ let D = null;            // Dienstdaten
 let Y, M, T;             // Datum des Dienstes
 let rt = {};             // Echtzeit je Fahrt-Index
 let suche = "";
+let mehr = false;        // „Nächste Halte“ ausgeklappt
 let rtFehler = "";
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -103,6 +111,15 @@ const uhr = m => { const r = ((Math.round(m) % 1440) + 1440) % 1440; return Stri
 const dauer = min => min < 60 ? `${Math.round(min)} Min` : `${Math.floor(min / 60)} h ${Math.round(min % 60)} Min`;
 const name = i => D.s[i] ? D.s[i][0] : "?";
 const normLinie = s => String(s || "").toUpperCase().replace(/BUS/g, "").replace(/\s/g, "");
+/** Minute des Diensttags für einen Zeitpunkt (ms) */
+function minVon(ms) {
+  const b = berlin(new Date(ms));
+  return (Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(Y, M - 1, T)) / 864e5 * 1440 + b.h * 60 + b.mi;
+}
+/** VBB-Name ohne „Potsdam, …“ */
+const kurzName = n => String(n || "?").replace(/^Potsdam,\s*/i, "").replace(/\s*\(Potsdam\)$/i, "").trim();
+/** für die Suche: Groß/klein, ß, „Straße“ und Satzzeichen egal */
+const sucheNorm = t => String(t).toLowerCase().replace(/ß/g, "ss").replace(/stra(ss|ß)e/g, "str").replace(/[^a-z0-9äöü]/g, "");
 
 async function entpacke(code) {
   const b64 = code.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((code.length + 3) % 4);
@@ -128,8 +145,10 @@ function stand(now) {
 function uebernahmeUm(m) { return (D.u || []).find(u => Math.abs(u[1] - m) <= 1); }
 
 // ───────── Echtzeit ─────────
+/** Echtzeit gilt nur, solange sie frisch ist (älter als 3 Min → nur noch Sollzeiten) */
+const frisch = r => !!r && Date.now() - r.zeit < 180000;
 function rtFuer(fi, hi) {
-  const r = rt[fi]; if (!r || !r.halte) return null;
+  const r = rt[fi]; if (!frisch(r) || !r.halte) return null;
   return r.halte[hi] ?? null;
 }
 function rtText(sek, ausfall) {
@@ -179,23 +198,44 @@ async function ladeEchtzeit(fi) {
       try {
         const t = await holeJson(`${API}/trips/${encodeURIComponent(treffer.tripId)}?stopovers=true&remarks=false&polyline=false&language=de`);
         const stops = ((t.trip || t).stopovers) || [];
+        const pos = new Array(f.h.length).fill(null);   // Wagenkarten-Halt → Index in stops
         let p = 0;
-        f.h.forEach(([, m], hi) => {
+        f.h.forEach(([si, m], hi) => {
+          // Kandidaten ±1 Min; genaue Uhrzeit und passender Name zählen mehr, denn Zwischenhalte
+          // liegen oft nur eine Minute neben dem Halt aus der Wagenkarte
           const sollH = zeitpunkt(m).getTime();
+          const wort = sucheNorm(D.s[si][1] || D.s[si][0]).slice(0, 6);
+          let best = -1, bestWert = Infinity;
           for (let j = p; j < stops.length; j++) {
             const s = stops[j];
-            const pd = s.plannedDeparture ? Date.parse(s.plannedDeparture) : null;
-            const pa = s.plannedArrival ? Date.parse(s.plannedArrival) : null;
-            const letzter = hi === f.h.length - 1;
-            const passt = (pa != null && Math.abs(pa - sollH) < 61000) || (pd != null && Math.abs(pd - sollH) < 61000);
-            if (passt) {
-              const sek = letzter ? (s.arrivalDelay ?? s.departureDelay) : (s.departureDelay ?? s.arrivalDelay);
-              ergebnis.halte[hi] = s.cancelled ? { aus: true } : { sek: sek ?? null };
-              p = j + 1;
-              break;
-            }
+            const zeiten = [s.plannedArrival, s.plannedDeparture].filter(Boolean).map(Date.parse);
+            if (zeiten.length && Math.min(...zeiten) > sollH + 61000) break;
+            const abst = Math.min(...zeiten.map(t => Math.abs(t - sollH)));
+            if (!(abst < 61000)) continue;
+            const wert = abst + (wort && sucheNorm(kurzName(s.stop && s.stop.name)).includes(wort) ? 0 : 45000);
+            if (wert < bestWert) { best = j; bestWert = wert; }
+          }
+          if (best >= 0) {
+            const s = stops[best], letzter = hi === f.h.length - 1;
+            const sek = letzter ? (s.arrivalDelay ?? s.departureDelay) : (s.departureDelay ?? s.arrivalDelay);
+            ergebnis.halte[hi] = s.cancelled ? { aus: true } : { sek: sek ?? null };
+            pos[hi] = best;
+            p = best + 1;
           }
         });
+        // alle Halte der Fahrt (auch die, die in der Wagenkarte fehlen) vom ersten bis zum letzten Zeitpunkt
+        const def = pos.filter(x => x != null);
+        const j0 = def[0], j1 = def[def.length - 1];
+        if (def.length >= 2 && j1 > j0) {
+          ergebnis.folge = stops.slice(j0, j1 + 1).map((s, k) => {
+            const j = j0 + k, letzter = j === j1;
+            const plan = letzter ? (s.plannedArrival || s.plannedDeparture) : (s.plannedDeparture || s.plannedArrival);
+            if (!plan) return null;
+            const sek = letzter ? (s.arrivalDelay ?? s.departureDelay) : (s.departureDelay ?? s.arrivalDelay);
+            const hi = pos.indexOf(j);
+            return { n: kurzName(s.stop && s.stop.name), m: minVon(Date.parse(plan)), sek: sek ?? null, aus: !!s.cancelled, hi: hi >= 0 ? hi : null };
+          }).filter(Boolean);
+        }
       } catch (e) { /* nur Abfahrt bekannt */ }
     }
     rt[fi] = ergebnis;
@@ -219,6 +259,16 @@ async function echtzeitRunde() {
   }
   for (const i of ziele) await ladeEchtzeit(i);
   zeichne();
+  // Zwischenhalte der weiteren Fahrten (nächste 4 Stunden) nach und nach holen, höchstens 3 pro Minute
+  let vorab = 0;
+  for (let i = 0; i < D.f.length && vorab < 3; i++) {
+    const f = D.f[i];
+    if (f.x || ziele.has(i) || rt[i]) continue;
+    if (f.h[f.h.length - 1][1] < now || f.h[0][1] - now > 240) continue;
+    await ladeEchtzeit(i);
+    vorab++;
+  }
+  if (vorab) zeichne();
 }
 
 // ───────── Anzeige ─────────
@@ -245,11 +295,11 @@ function statusKarte(now) {
     const anRt = rtFuer(st.i, fa.h.length - 1);
     text = `an ${uhr(letzter[1])} ${anRt ? rtText(anRt.sek, anRt.aus) : ""}`;
     // zuletzt / nächster Halt
-    let k = fa.h.findIndex(h => h[1] > now);
+    const hl = fa.x ? null : halteVon(st.i);
+    const k = hl ? hl.findIndex(x => ist(x) > now) : -1;
     if (k > 0) {
-      const nh = fa.h[k], vh = fa.h[k - 1];
-      const r = rtFuer(st.i, k);
-      extra = `<div class="klein">Zuletzt ${esc(name(vh[0]))} (${uhr(vh[1])}) · nächster Halt <b>${esc(name(nh[0]))}</b> ${uhr(nh[1])} ${r ? rtText(r.sek, r.aus) : ""}</div>`;
+      const nh = hl[k], vh = hl[k - 1];
+      extra = `<div class="klein">Zuletzt ${esc(vh.n)} (${uhr(vh.m)}) · nächster Halt <b>${esc(nh.n)}</b> ${uhr(nh.m)} ${rtText(nh.sek, nh.aus)}</div>`;
       const anteil = Math.min(1, Math.max(0, (now - fa.h[0][1]) / Math.max(1, letzter[1] - fa.h[0][1])));
       extra += `<div class="balken"><div style="width:${(anteil * 100).toFixed(0)}%"></div></div>`;
     }
@@ -283,34 +333,62 @@ function statusKarte(now) {
   </section>`;
 }
 
-/** Alle Halte mit Fahrt-Index, Halte-Index und Minute */
+/** Halte einer Linienfahrt: alle Halte vom VBB, sonst nur die Zeitpunkte aus der Wagenkarte.
+ *  wk = steht in der Wagenkarte, ende = Ankunft am Ziel. */
+function halteVon(fi) {
+  const f = D.f[fi], r = rt[fi];
+  let liste;
+  if (r && r.folge && r.folge.length >= 2) {
+    const fr = frisch(r);
+    liste = r.folge.map(s => ({ n: s.n, m: s.m, sek: fr ? s.sek : null, aus: fr && s.aus, wk: s.hi != null }));
+  } else {
+    liste = f.h.map(([si, m], hi) => {
+      const x = rtFuer(fi, hi);
+      return { n: name(si), m, sek: x ? x.sek ?? null : null, aus: !!(x && x.aus), wk: true };
+    });
+  }
+  const ziel = liste[liste.length - 1].n;
+  return liste.map((x, k) => ({ ...x, f, fi, ziel, ende: k === liste.length - 1 }));
+}
+/** alle Halte aller Linienfahrten */
 function alleHalte() {
   const aus = [];
-  D.f.forEach((f, fi) => f.h.forEach(([si, m], hi) => aus.push({ f, fi, hi, si, m })));
+  D.f.forEach((f, fi) => { if (!f.x) aus.push(...halteVon(fi)); });
   return aus;
+}
+/** voraussichtliche Minute (Soll + Verspätung) */
+const ist = x => x.m + (x.sek > 0 ? x.sek / 60 : 0);
+/** Echtzeit-Text für einen Halt; Zwischenhalte nur bei Verspätung, damit die Liste ruhig bleibt */
+function haltRt(x) {
+  if (x.aus) return rtText(null, true);
+  if (x.sek == null) return "";
+  return x.wk || Math.round(x.sek / 60) >= 1 ? rtText(x.sek, false) : "";
+}
+function haltZeile(x, cls, nachName) {
+  const zeichen = x.wk ? badge(x.f) : `<span class="punkt"></span>`;
+  return `<li class="${x.wk ? "" : "zw"} ${cls || ""}"><span class="zeit">${uhr(x.m)}</span><span class="name">${zeichen}${esc(x.n)}${nachName || ""}</span>${haltRt(x)}</li>`;
 }
 
 function naechsteHalte(now) {
-  const liste = alleHalte().filter(x => !x.f.x && x.m >= now - 0.5).slice(0, 8);
-  if (!liste.length) return "";
-  const zeilen = liste.map(x => {
-    const r = rtFuer(x.fi, x.hi);
-    const ende = x.hi === x.f.h.length - 1;
-    return `<li><span class="zeit">${uhr(x.m)}</span><span class="name">${badge(x.f)}${esc(name(x.si))}${ende ? ' <span class="klein">(an)</span>' : ""}</span>${r ? rtText(r.sek, r.aus) : ""}</li>`;
-  }).join("");
-  return `<section class="karte"><div class="label">Nächste Halte</div><ul class="halte">${zeilen}</ul></section>`;
+  const alle = alleHalte().filter(x => ist(x) >= now - 0.5);
+  if (!alle.length) return "";
+  const zeilen = alle.slice(0, mehr ? 60 : 12).map(x => haltZeile(x, "", x.ende ? ' <span class="klein">(an)</span>' : "")).join("");
+  const knopf = alle.length > 12 ? `<button class="mehr" id="mehr">${mehr ? "Weniger anzeigen" : "Mehr anzeigen"}</button>` : "";
+  return `<section class="karte"><div class="label">Nächste Halte</div><ul class="halte">${zeilen}</ul>${knopf}</section>`;
 }
 
 function suchKarte(now) {
   let ergebnis = "";
   const s = suche.trim().toLowerCase();
   if (s) {
-    const treffer = alleHalte().filter(x => !x.f.x && x.hi < x.f.h.length - 1 && name(x.si).toLowerCase().includes(s));
-    ergebnis = treffer.length ? `<ul class="halte">${treffer.map(x => {
-      const ziel = name(x.f.h[x.f.h.length - 1][0]);
-      const r = rtFuer(x.fi, x.hi);
-      return `<li class="${x.m < now ? "vorbei" : ""}"><span class="zeit">${uhr(x.m)}</span><span class="name">${badge(x.f)}${esc(name(x.si))} <span class="klein">→ ${esc(ziel)}</span></span>${r ? rtText(r.sek, r.aus) : ""}</li>`;
-    }).join("")}</ul>` : `<div class="klein">Keine Abfahrt an dieser Haltestelle.</div>`;
+    const q = sucheNorm(s);
+    const treffer = alleHalte().filter(x => !x.ende && sucheNorm(x.n).includes(q));
+    ergebnis = treffer.length ? `<ul class="halte">${treffer.map(x =>
+      haltZeile({ ...x, wk: true }, ist(x) < now ? "vorbei" : "", ` <span class="klein">→ ${esc(x.ziel)}</span>`)).join("")}</ul>`
+      : `<div class="klein">Keine Abfahrt an dieser Haltestelle gefunden.</div>`;
+    // Fahrten der nächsten Stunden, deren Zwischenhalte noch fehlen
+    const fehlt = D.f.some((f, fi) => !f.x && !(rt[fi] && rt[fi].folge) && f.h[f.h.length - 1][1] >= now);
+    if (fehlt) ergebnis += `<div class="klein" style="margin-top:6px">Haltestellen zwischen den Zeitpunkten der Wagenkarte kommen mit Internet für die Fahrten der nächsten Stunden nach und nach dazu.</div>`;
   }
   return `<section class="karte"><div class="label">Wann kommt der Bus an meiner Haltestelle?</div>
     <input type="search" id="suche" placeholder="Haltestelle, z. B. Griebnitzsee" value="${esc(suche)}" autocomplete="off">
@@ -338,8 +416,9 @@ function zeichne() {
   const offen = document.querySelector("details")?.open;
   document.getElementById("inhalt").innerHTML =
     statusKarte(now) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
-    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr</footer>`;
+    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Zwischenhalte und Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr</footer>`;
   if (offen) document.querySelector("details").open = true;
+  document.getElementById("mehr")?.addEventListener("click", () => { mehr = !mehr; zeichne(); });
   const feld = document.getElementById("suche");
   feld.addEventListener("input", e => { suche = e.target.value; zeichne(); });
   if (aktiv) { feld.focus(); try { feld.setSelectionRange(pos, pos); } catch (e) {} }
