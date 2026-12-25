@@ -1,0 +1,1 @@
+Verschlüsselte Pläne für feste Live-Links (ohne Schlüssel nicht lesbar).

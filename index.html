@@ -83,6 +83,7 @@ const TZ = "Europe/Berlin";
 let D = null;            // Dienstdaten
 let Y, M, T;             // Datum des Dienstes
 let rt = {};             // Echtzeit je Fahrt-Index
+let FEST = null;         // fester Link: { id, key, plan, geladen }
 let suche = "";
 let mehr = false;        // „Nächste Halte“ ausgeklappt
 let rtFehler = "";
@@ -101,8 +102,9 @@ function jetztMin() {
   return tage * 1440 + b.h * 60 + b.mi + b.s / 60;
 }
 /** Zeitpunkt (Date) für Minute m des Diensttags in Berliner Zeit */
-function zeitpunkt(m) {
-  const soll = Date.UTC(Y, M - 1, T, 0, m);
+function zeitpunkt(m) { return zeitpunktAm(Y, M, T, m); }
+function zeitpunktAm(y, mo, tag, m) {
+  const soll = Date.UTC(y, mo - 1, tag, 0, m);
   let t = soll;
   for (let i = 0; i < 3; i++) { const b = berlin(new Date(t)); t += soll - Date.UTC(b.y, b.m - 1, b.d, b.h, b.mi); }
   return new Date(t);
@@ -128,6 +130,17 @@ async function entpacke(code) {
   const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const strom = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
   return JSON.parse(await new Response(strom).text());
+}
+
+const WT = ["So.", "Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa."];
+function tagKurz(y, m, t) {
+  const w = new Date(Date.UTC(y, m - 1, t)).getUTCDay();
+  return `${WT[w]} ${String(t).padStart(2, "0")}.${String(m).padStart(2, "0")}.`;
+}
+/** Kalendertage von heute (Berlin) bis zum Diensttag */
+function tageBisDienst() {
+  const b = berlin(new Date());
+  return Math.round((Date.UTC(Y, M - 1, T) - Date.UTC(b.y, b.m - 1, b.d)) / 864e5);
 }
 
 // ───────── Stand laut Plan ─────────
@@ -289,9 +302,16 @@ function statusKarte(now) {
   const f = D.f;
   let label = "", gross = "", text = "", extra = "";
   if (st.art === "vorher") {
-    label = "Noch nicht im Dienst";
-    gross = `Beginn ${uhr(D.b)}`;
-    text = `in ${dauer(D.b - now)} · erste Fahrt ${uhr(f[0].h[0][1])} ab ${esc(name(f[0].h[0][0]))}`;
+    const tage = tageBisDienst();
+    if (tage > 0 || D.b - now > 24 * 60) {
+      label = "Nächster Dienst";
+      gross = `${tagKurz(Y, M, T)} · ${uhr(D.b)}`;
+      text = `${tage === 1 ? "morgen" : `in ${tage} Tagen`} · ${uhr(D.b)}–${uhr(D.e)} Uhr · erste Fahrt ab ${esc(name(f[0].h[0][0]))}`;
+    } else {
+      label = "Noch nicht im Dienst";
+      gross = `Beginn ${uhr(D.b)}`;
+      text = `in ${dauer(D.b - now)} · erste Fahrt ${uhr(f[0].h[0][1])} ab ${esc(name(f[0].h[0][0]))}`;
+    }
   } else if (st.art === "beginn") {
     label = "Dienst hat begonnen";
     gross = `Gleich geht's los`;
@@ -417,15 +437,48 @@ function dienstKarte(now) {
   return `<section class="karte"><details><summary>Ganzer Dienst (${D.f.filter(f => !f.x).length} Fahrten)</summary>${fahrten}</details></section>`;
 }
 
+/** Fester Link: Tage ohne Fahrten von heute bis vor den angezeigten Dienst (frei, Urlaub, …) */
+function tageKarte() {
+  if (!FEST || !FEST.plan) return "";
+  const b = berlin(new Date());
+  const heute = Date.UTC(b.y, b.m - 1, b.d);
+  const bis = D ? Date.UTC(Y, M - 1, T) : heute + 7 * 864e5;
+  const art = { F: "frei", U: "Urlaub" };
+  const zeilen = (FEST.plan.x || []).filter(([d]) => {
+    const [y, m, t] = d.split("-").map(Number); const u = Date.UTC(y, m - 1, t);
+    return u >= heute && (u < bis || (!D && u <= bis));
+  }).slice(0, 7).map(([d, a, txt]) => {
+    const [y, m, t] = d.split("-").map(Number);
+    const was = a === "D" ? `Dienst ${esc(txt)} <span class="klein">(Fahrten nicht bekannt)</span>` : esc(art[a] || txt || "–");
+    return `<li><span class="zeit" style="min-width:86px">${Date.UTC(y, m - 1, t) === heute ? "Heute" : tagKurz(y, m, t)}</span><span class="name">${was}</span></li>`;
+  });
+  return zeilen.length ? `<section class="karte"><div class="label">${D ? "Bis dahin" : "Die nächsten Tage"}</div><ul class="halte">${zeilen.join("")}</ul></section>` : "";
+}
+function festStand() {
+  const t = FEST && FEST.plan && FEST.plan.t;
+  if (!t) return "";
+  const [d, z] = t.split("T");
+  const [y, m, tag] = d.split("-");
+  return ` · Plan-Stand ${tag}.${m}. ${z.slice(0, 5)}`;
+}
+
 function zeichne() {
-  if (!D) return;
+  if (!D) {
+    if (FEST && FEST.plan) {
+      document.getElementById("inhalt").innerHTML =
+        `<section class="karte status"><div class="label">Fester Link</div><div class="gross">Kein Dienst geplant</div>
+         <div class="mittel">In den nächsten Tagen ist kein Dienst mit Fahrten bekannt.</div></section>` + tageKarte() +
+        `<footer>Zeiten laut Wagenkarte (Soll)${festStand()}.</footer>`;
+    }
+    return;
+  }
   const now = jetztMin();
   const aktiv = document.activeElement && document.activeElement.id === "suche";
   const pos = aktiv ? document.activeElement.selectionStart : null;
   const offen = document.querySelector("details")?.open;
   document.getElementById("inhalt").innerHTML =
-    statusKarte(now) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
-    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Zwischenhalte und Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr</footer>`;
+    statusKarte(now) + tageKarte() + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
+    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Zwischenhalte und Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
   if (offen) document.querySelector("details").open = true;
   document.getElementById("mehr")?.addEventListener("click", () => { mehr = !mehr; zeichne(); });
   const feld = document.getElementById("suche");
@@ -433,9 +486,91 @@ function zeichne() {
   if (aktiv) { feld.focus(); try { feld.setSelectionRange(pos, pos); } catch (e) {} }
 }
 
+// ───────── Fester Link (#2.<id>.<schlüssel>) ─────────
+// Der Plan liegt verschlüsselt neben der Seite (d/<id>.bin); den Schlüssel kennt nur, wer den Link hat.
+async function ladeFest() {
+  const r = await fetch(`d/${encodeURIComponent(FEST.id)}.bin?t=${Date.now()}`, { cache: "no-store" });
+  if (r.status === 404) throw new Error("weg");
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const buf = new Uint8Array(await r.arrayBuffer());
+  let roh;
+  try {
+    roh = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, FEST.key, buf.slice(12));
+  } catch (e) { throw new Error("weg"); }
+  const strom = new Blob([roh]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  FEST.plan = JSON.parse(await new Response(strom).text());
+  FEST.geladen = Date.now();
+}
+/** laufender Dienst (bis 30 Min nach Feierabend) oder der nächste */
+function waehleDienst() {
+  const jetzt = Date.now();
+  const liste = (FEST.plan && FEST.plan.l) || [];
+  for (const d of liste) {
+    const [y, m, t] = d.d.split("-").map(Number);
+    if (jetzt < zeitpunktAm(y, m, t, d.e).getTime() + 30 * 60000) return d;
+  }
+  return null;
+}
+function setzeDienst(d) {
+  const alt = D ? D.d + D.nr : "";
+  const neu = d ? d.d + d.nr : "";
+  if (alt === neu && D) { D = d; if (FEST.plan.nm) D.nm = FEST.plan.nm; return false; }
+  D = d; rt = {}; mehr = false;
+  const nm = FEST.plan.nm;
+  document.getElementById("titel").textContent = nm ? `${nm} – Live-Dienst` : "Live-Dienst";
+  document.title = nm ? `${nm} – Live-Dienst` : "Live-Dienst";
+  if (!d) { document.getElementById("untertitel").textContent = "fester Link"; return true; }
+  if (nm) D.nm = nm;
+  [Y, M, T] = d.d.split("-").map(Number);
+  document.getElementById("untertitel").textContent = `${tagKurz(Y, M, T)} · Dienst ${d.nr} · ${uhr(d.b)}–${uhr(d.e)} Uhr`;
+  return true;
+}
+async function festAktualisieren(neuLaden) {
+  const inhalt = document.getElementById("inhalt");
+  if (neuLaden) {
+    try {
+      await ladeFest();
+    } catch (e) {
+      if (e.message === "weg") {
+        D = null; FEST.plan = null;
+        document.getElementById("untertitel").textContent = "Link nicht mehr gültig";
+        inhalt.innerHTML = `<div class="karte">Dieser feste Link ist nicht mehr gültig – er wurde in der App erneuert oder ausgeschaltet.</div>`;
+        return;
+      }
+      if (!FEST.plan) {
+        inhalt.innerHTML = `<div class="karte fehler">Der Plan ist gerade nicht abrufbar (${esc(e.message)}). Bitte später neu laden.</div>`;
+        return;
+      }
+    }
+  }
+  if (!FEST.plan) return;
+  const gewechselt = setzeDienst(waehleDienst());
+  zeichne();
+  if (gewechselt) echtzeitRunde();
+}
+async function startFest(code) {
+  const [id, k] = code.split(".");
+  try {
+    const roh = Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((k.length + 3) % 4)), c => c.charCodeAt(0));
+    FEST = { id, key: await crypto.subtle.importKey("raw", roh, "AES-GCM", false, ["decrypt"]), plan: null, geladen: 0 };
+  } catch (e) {
+    document.getElementById("inhalt").innerHTML = `<div class="karte fehler">Der Link ist unvollständig oder dieser Browser ist zu alt (${esc(e.message)}).</div>`;
+    return;
+  }
+  document.getElementById("untertitel").textContent = "fester Link · wird geladen …";
+  await festAktualisieren(true);
+  setInterval(zeichne, 20000);
+  setInterval(echtzeitRunde, 60000);
+  setInterval(() => festAktualisieren(Date.now() - FEST.geladen > 10 * 60000), 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") festAktualisieren(Date.now() - FEST.geladen > 2 * 60000);
+  });
+}
+
 async function start() {
   const hash = location.hash.slice(1);
   const inhalt = document.getElementById("inhalt");
+  if (hash.startsWith("2.")) return startFest(hash.slice(2));
   if (!hash.startsWith("1.")) {
     document.getElementById("untertitel").textContent = "kein Dienst im Link";
     inhalt.innerHTML = `<div class="karte">Dieser Link enthält keinen Dienst. Bitte den Link aus der Wagenkarten-App vollständig öffnen.</div>`;
