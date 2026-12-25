@@ -515,6 +515,16 @@ function tagZeile(ms, heute, jetzt) {
   const datum = isoTag(ms);
   const [y, m, t] = datum.split("-").map(Number);
   const label = ms === heute ? "Heute" : ms === heute + 864e5 ? "Morgen" : tagKurz(y, m, t);
+  // Dienst vom Vortag, der über Mitternacht in diesen Tag hineinreicht (z. B. Silvester 20:03–05:13)
+  const vor = (FEST.plan.l || []).find(x => x.d === isoTag(ms - 864e5) && x.e > 1440);
+  let nacht = "";
+  if (vor) {
+    const [vy, vm, vt] = vor.d.split("-").map(Number);
+    const vEnde = zeitpunktAm(vy, vm, vt, vor.e).getTime();
+    const laeuftNoch = jetzt >= zeitpunktAm(y, m, t, 0).getTime() && jetzt < vEnde;
+    nacht = `<span class="klein ${jetzt >= vEnde ? "vorbei" : ""}">🌙 bis ${uhr(vor.e)} Uhr noch im Dienst (Nachtdienst vom Vortag)</span>` +
+      (laeuftNoch ? `<span class="chip">läuft</span>` : "");
+  }
   const d = (FEST.plan.l || []).find(x => x.d === datum);
   if (d) {
     const beginn = zeitpunktAm(y, m, t, d.b).getTime(), ende = zeitpunktAm(y, m, t, d.e).getTime();
@@ -524,19 +534,19 @@ function tagZeile(ms, heute, jetzt) {
     const offen = offenerTag === datum;
     return `<li><button class="tagzeile ${vorbei ? "vorbei" : ""}" data-tag="${datum}">
         <span class="tag">${label}</span>
-        <span class="name"><b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>
+        <span class="name">${nacht ? nacht + "<br>" : ""}<b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>
           <span class="klein">${esc(linien)}</span></span>
         <span class="pfeil">${offen ? "▾" : "›"}</span></button>
       ${offen ? `<div class="tagdetails">${fahrtenVon(d)}</div>` : ""}</li>`;
   }
   const x = (FEST.plan.x || []).find(e => e[0] === datum);
-  let was = `<span class="klein">keine Angabe</span>`;
+  let was = nacht ? "" : `<span class="klein">keine Angabe</span>`;
   if (x) {
     const [, a, txt] = x;
     was = a === "D" ? `<b>Dienst ${esc(ohneNummer(txt))}</b><br><span class="klein">Fahrten nicht bekannt</span>`
       : tagArtText(a, txt);
   }
-  return `<li><div class="tagzeile"><span class="tag">${label}</span><span class="name">${was}</span></div></li>`;
+  return `<li><div class="tagzeile"><span class="tag">${label}</span><span class="name">${[was, nacht].filter(Boolean).join("<br>")}</span></div></li>`;
 }
 function wocheKarten() {
   const b = berlin(new Date());
