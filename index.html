@@ -455,19 +455,27 @@ function dienstKarte(now) {
   return `<section class="karte"><details><summary>Ganzer Dienst (${D.f.filter(f => !f.x).length} Fahrten)</summary>${fahrten}</details></section>`;
 }
 
+/** Text für Tage ohne Fahrten. „AFT“ (zusätzlicher freier Tag im Schichtrhythmus, an dem man sich Arbeit
+ *  wünschen kann) betrifft nur den Fahrer selbst – Besucher sehen ihn als „frei“. */
+function tagArtText(a, txt) {
+  const t = String(txt || "").trim();
+  if (a === "F" || (a === "S" && /^AFT\b/i.test(t))) return "frei";
+  if (a === "U") return "Urlaub";
+  return esc(t || "–");
+}
+
 /** Fester Link: Tage ohne Fahrten von heute bis vor den angezeigten Dienst (frei, Urlaub, …) */
 function tageKarte() {
   if (!FEST || !FEST.plan) return "";
   const b = berlin(new Date());
   const heute = Date.UTC(b.y, b.m - 1, b.d);
   const bis = D ? Date.UTC(Y, M - 1, T) : heute + 7 * 864e5;
-  const art = { F: "frei", U: "Urlaub" };
   const zeilen = (FEST.plan.x || []).filter(([d]) => {
     const [y, m, t] = d.split("-").map(Number); const u = Date.UTC(y, m - 1, t);
     return u >= heute && (u < bis || (!D && u <= bis));
   }).slice(0, 7).map(([d, a, txt]) => {
     const [y, m, t] = d.split("-").map(Number);
-    const was = a === "D" ? `Dienst ${esc(txt)} <span class="klein">(Fahrten nicht bekannt)</span>` : esc(art[a] || txt || "–");
+    const was = a === "D" ? `Dienst ${esc(txt)} <span class="klein">(Fahrten nicht bekannt)</span>` : tagArtText(a, txt);
     return `<li><span class="zeit" style="min-width:86px">${Date.UTC(y, m - 1, t) === heute ? "Heute" : tagKurz(y, m, t)}</span><span class="name">${was}</span></li>`;
   });
   return zeilen.length ? `<section class="karte"><div class="label">${D ? "Bis dahin" : "Die nächsten Tage"}</div><ul class="halte">${zeilen.join("")}</ul></section>` : "";
@@ -518,7 +526,7 @@ function tagZeile(ms, heute, jetzt) {
   if (x) {
     const [, a, txt] = x;
     was = a === "D" ? `<b>Dienst ${esc(txt)}</b><br><span class="klein">Fahrten nicht bekannt</span>`
-      : a === "F" ? "frei" : a === "U" ? "Urlaub" : esc(txt || "–");
+      : tagArtText(a, txt);
   }
   return `<li><div class="tagzeile"><span class="tag">${label}</span><span class="name">${was}</span></div></li>`;
 }
