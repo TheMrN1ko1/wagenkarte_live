@@ -120,6 +120,8 @@ function minVon(ms) {
 const kurzName = n => String(n || "?").replace(/^Potsdam,\s*/i, "").replace(/\s*\(Potsdam\)$/i, "").trim();
 /** für die Suche: Groß/klein, ß, „Straße“ und Satzzeichen egal */
 const sucheNorm = t => String(t).toLowerCase().replace(/ß/g, "ss").replace(/stra(ss|ß)e/g, "str").replace(/[^a-z0-9äöü]/g, "");
+/** für den Namensvergleich zusätzlich ohne „Potsdam“ vorn (steht vor fast jedem Namen) */
+const haltNorm = t => sucheNorm(t).replace(/^potsdam/, "");
 
 async function entpacke(code) {
   const b64 = code.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((code.length + 3) % 4);
@@ -201,10 +203,16 @@ async function ladeEchtzeit(fi) {
         const pos = new Array(f.h.length).fill(null);   // Wagenkarten-Halt → Index in stops
         let p = 0;
         f.h.forEach(([si, m], hi) => {
+          // derselbe Halt zweimal hintereinander (an/ab) ist beim VBB ein einziger Halt
+          if (hi > 0 && f.h[hi - 1][0] === si && pos[hi - 1] != null) {
+            pos[hi] = pos[hi - 1];
+            if (ergebnis.halte[hi - 1]) ergebnis.halte[hi] = ergebnis.halte[hi - 1];
+            return;
+          }
           // Kandidaten ±1 Min; genaue Uhrzeit und passender Name zählen mehr, denn Zwischenhalte
           // liegen oft nur eine Minute neben dem Halt aus der Wagenkarte
           const sollH = zeitpunkt(m).getTime();
-          const wort = sucheNorm(D.s[si][1] || D.s[si][0]).slice(0, 6);
+          const worte = [haltNorm(D.s[si][1] || ""), haltNorm(D.s[si][0])].map(w => w.slice(0, 6)).filter(w => w.length >= 3);
           let best = -1, bestWert = Infinity;
           for (let j = p; j < stops.length; j++) {
             const s = stops[j];
@@ -212,7 +220,8 @@ async function ladeEchtzeit(fi) {
             if (zeiten.length && Math.min(...zeiten) > sollH + 61000) break;
             const abst = Math.min(...zeiten.map(t => Math.abs(t - sollH)));
             if (!(abst < 61000)) continue;
-            const wert = abst + (wort && sucheNorm(kurzName(s.stop && s.stop.name)).includes(wort) ? 0 : 45000);
+            const vn = haltNorm(kurzName(s.stop && s.stop.name));
+            const wert = abst + (worte.some(w => vn.includes(w)) ? 0 : 45000);
             if (wert < bestWert) { best = j; bestWert = wert; }
           }
           if (best >= 0) {
