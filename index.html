@@ -522,7 +522,10 @@ function tagZeile(ms, heute, jetzt) {
     const [vy, vm, vt] = vor.d.split("-").map(Number);
     const vEnde = zeitpunktAm(vy, vm, vt, vor.e).getTime();
     const laeuftNoch = jetzt >= zeitpunktAm(y, m, t, 0).getTime() && jetzt < vEnde;
-    nacht = `<span class="klein ${jetzt >= vEnde ? "vorbei" : ""}">🌙 bis ${uhr(vor.e)} Uhr noch im Dienst (Nachtdienst vom Vortag)</span>` +
+    // Linien der Fahrten, die nach Mitternacht noch laufen
+    const nachtLinien = linienText({ f: vor.f.filter(f => f.h[f.h.length - 1][1] > 1440) });
+    nacht = `<span class="klein ${jetzt >= vEnde ? "vorbei" : ""}">🌙 bis ${uhr(vor.e)} Uhr noch im Dienst (Nachtdienst vom Vortag)` +
+      `${nachtLinien ? `<br>nach Mitternacht: ${esc(nachtLinien)}` : ""}</span>` +
       (laeuftNoch ? `<span class="chip">läuft</span>` : "");
   }
   const d = (FEST.plan.l || []).find(x => x.d === datum);
