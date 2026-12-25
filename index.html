@@ -80,6 +80,11 @@
     margin-left: 6px; white-space: nowrap; }
   .tagdetails { padding: 0 0 10px; }
   .kartenflaeche { height: 260px; border-radius: 10px; overflow: hidden; margin-top: 8px; background: var(--fl); }
+  .linienflaeche { height: 56vh; min-height: 300px; }
+  .linienwahl { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; margin: 10px 0 8px; }
+  .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie);
+    background: var(--bg); color: var(--text); cursor: pointer; }
+  .linienwahl button.an { background: var(--gruen); color: #fff; border-color: var(--gruen); }
   .busmarke span { display: inline-block; background: var(--gruen); color: #fff; font-weight: 700; font-size: 12px;
     line-height: 1; padding: 4px 6px; border-radius: 6px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
     white-space: nowrap; }
@@ -112,6 +117,9 @@ let mehr = false;        // „Nächste Halte“ ausgeklappt
 let ansicht = "jetzt";   // fester Link: „jetzt“ oder „woche“
 try { if (localStorage.getItem("ansicht") === "woche") ansicht = "woche"; } catch (e) {}
 let offenerTag = null;   // Wochenansicht: aufgeklappter Dienst (Datum)
+let LINIEN = null;       // Linienkarte aus linien.json (von der App veröffentlicht, ohne Dienstdaten)
+let linienAuswahl = null; // null = alle Linien
+let LKARTE = null;        // Karte der Linienkarte, bleibt beim Neuzeichnen erhalten
 let rtFehler = "";
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -669,9 +677,21 @@ function tageKarte() {
   return zeilen.length ? `<section class="karte"><div class="label">${D ? "Bis dahin" : "Die nächsten Tage"}</div><ul class="halte">${zeilen.join("")}</ul></section>` : "";
 }
 // ───────── Wochenansicht (fester Link) ─────────
+/** Ansicht, die gerade gezeigt wird (gemerkte Wahl, sofern sie hier möglich ist) */
+function aktuelleAnsicht() {
+  if (ansicht === "linien" && LINIEN) return "linien";
+  if (ansicht === "woche" && FEST && FEST.plan) return "woche";
+  if (D || FEST) return "jetzt";
+  return LINIEN ? "linien" : "jetzt";
+}
 function tabsHtml() {
-  return `<nav class="tabs"><button data-ansicht="jetzt" class="${ansicht === "jetzt" ? "an" : ""}">Jetzt</button>` +
-    `<button data-ansicht="woche" class="${ansicht === "woche" ? "an" : ""}">Woche</button></nav>`;
+  const reiter = [];
+  if (D || FEST) reiter.push(["jetzt", "Jetzt"]);
+  if (FEST && FEST.plan) reiter.push(["woche", "Woche"]);
+  if (LINIEN) reiter.push(["linien", "Linien"]);
+  if (reiter.length < 2) return "";
+  const a = aktuelleAnsicht();
+  return `<nav class="tabs">${reiter.map(([k, t]) => `<button data-ansicht="${k}" class="${a === k ? "an" : ""}">${t}</button>`).join("")}</nav>`;
 }
 /** ISO-Kalenderwoche */
 function kw(ms) {
@@ -775,6 +795,103 @@ function verbindeTabs() {
   }));
 }
 
+// ───────── Linienkarte (alle Linien, aus linien.json) ─────────
+const LINIEN_FARBEN = ["#00843D", "#1565C0", "#C62828", "#EF6C00", "#6A1B9A", "#00838F", "#AD1457", "#558B2F",
+  "#4E342E", "#283593", "#F9A825", "#37474F"];
+/** Google-Polyline (5 Nachkommastellen) → [[Breite, Länge] …] */
+function polylineDekodieren(s) {
+  const pts = [];
+  let i = 0, lat = 0, lon = 0;
+  while (i < s.length) {
+    for (let k = 0; k < 2; k++) {
+      let b, verschiebung = 0, wert = 0;
+      do { b = s.charCodeAt(i++) - 63; wert |= (b & 0x1f) << verschiebung; verschiebung += 5; } while (b >= 0x20 && i < s.length);
+      const d = (wert & 1) ? ~(wert >> 1) : (wert >> 1);
+      if (k === 0) lat += d; else lon += d;
+    }
+    pts.push([lat / 1e5, lon / 1e5]);
+  }
+  return pts;
+}
+async function ladeLinien() {
+  try {
+    const r = await fetch(`linien.json?t=${Math.floor(Date.now() / 600000)}`);
+    if (!r.ok) return;
+    const daten = await r.json();
+    (daten.l || []).forEach(l => (l.w || []).forEach(w => { w.pts = polylineDekodieren(w.p || ""); }));
+    if ((daten.l || []).length) LINIEN = daten;
+  } catch (e) { /* ohne Linienkarte */ }
+}
+function linienStand() {
+  const t = LINIEN && LINIEN.t;
+  if (!t) return "";
+  const [d] = t.split("T");
+  const [, m, tag] = d.split("-");
+  return ` · Stand ${tag}.${m}.`;
+}
+function linienKarten() {
+  const linie = linienAuswahl && LINIEN.l.find(l => l.n === linienAuswahl);
+  const knoepfe = [`<button data-linie="" class="${linie ? "" : "an"}">Alle</button>`]
+    .concat(LINIEN.l.map(l => `<button data-linie="${esc(l.n)}" class="${linie && linie.n === l.n ? "an" : ""}">${esc(l.n)}</button>`)).join("");
+  const info = linie
+    ? linie.w.map(w => `<div class="fahrt"><b>${esc(w.a)}</b> → <b>${esc(w.b)}</b> <span class="klein">· ${w.h.length} Halte</span></div>`).join("")
+    : `<div class="klein">${LINIEN.l.length} Linien, jede in eigener Farbe. Tippe auf eine Linie in der Karte oder auf ihre Nummer.</div>`;
+  return `<section class="karte"><div class="label">Linienkarte · ${linie ? `Linie ${esc(linie.n)}` : "Alle Linien"}</div>
+    <div id="linienPlatz"></div><div class="linienwahl">${knoepfe}</div>${info}</section>`;
+}
+function verbindeLinien() {
+  document.querySelectorAll("[data-linie]").forEach(k => k.addEventListener("click", () => {
+    linienAuswahl = k.dataset.linie || null;
+    zeichne();
+  }));
+}
+async function linienKarteZeichnen() {
+  const platz = document.getElementById("linienPlatz");
+  if (!platz) return;
+  if (!LKARTE) { LKARTE = { div: document.createElement("div") }; LKARTE.div.className = "kartenflaeche linienflaeche"; }
+  platz.appendChild(LKARTE.div);
+  try { await ladeLeaflet(); } catch (e) { platz.innerHTML = `<div class="klein">Die Karte konnte nicht geladen werden.</div>`; return; }
+  if (!document.body.contains(LKARTE.div)) return;
+  if (!LKARTE.map) {
+    LKARTE.map = L.map(LKARTE.div, { scrollWheelZoom: false });
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(LKARTE.map);
+    LKARTE.ebene = L.layerGroup().addTo(LKARTE.map);
+  }
+  LKARTE.map.invalidateSize();
+  LKARTE.ebene.clearLayers();
+  const gruen = getComputedStyle(document.documentElement).getPropertyValue("--gruen").trim() || "#00843D";
+  const linie = linienAuswahl && LINIEN.l.find(l => l.n === linienAuswahl);
+  const punkte = [];
+  if (!linie) {
+    LINIEN.l.forEach((l, i) => l.w.forEach(w => {
+      if (w.pts.length < 2) return;
+      punkte.push(...w.pts);
+      L.polyline(w.pts, { color: LINIEN_FARBEN[i % LINIEN_FARBEN.length], weight: 4, opacity: .85 })
+        .bindTooltip(`Linie ${esc(l.n)}`, { sticky: true })
+        .on("click", () => { linienAuswahl = l.n; zeichne(); })
+        .addTo(LKARTE.ebene);
+    }));
+  } else {
+    const gesehen = new Set();
+    linie.w.forEach(w => {
+      if (w.pts.length >= 2) { punkte.push(...w.pts); L.polyline(w.pts, { color: gruen, weight: 5, opacity: .9 }).addTo(LKARTE.ebene); }
+      (w.h || []).forEach(([n, lat, lon, wk]) => {
+        if (gesehen.has(n)) return;
+        gesehen.add(n);
+        L.circleMarker([lat, lon], { radius: wk ? 6 : 4, color: gruen, weight: 2, fillColor: "#fff", fillOpacity: 1 })
+          .bindTooltip(esc(n)).addTo(LKARTE.ebene);
+      });
+    });
+  }
+  const schluessel = linie ? linie.n : "alle";
+  if (LKARTE.ausschnitt !== schluessel && punkte.length) {
+    LKARTE.map.fitBounds(L.latLngBounds(punkte), { padding: [16, 16] });
+    LKARTE.ausschnitt = schluessel;
+  }
+}
+
 function festStand() {
   const t = FEST && FEST.plan && FEST.plan.t;
   if (!t) return "";
@@ -784,8 +901,17 @@ function festStand() {
 }
 
 function zeichne() {
-  const tabs = FEST && FEST.plan ? tabsHtml() : "";
-  if (tabs && ansicht === "woche") {
+  const tabs = tabsHtml();
+  const ansichtJetzt = aktuelleAnsicht();
+  if (ansichtJetzt === "linien") {
+    document.getElementById("inhalt").innerHTML = tabs + linienKarten() +
+      `<footer>Linienwege und Haltestellen vom VBB, ohne Gewähr. Karte © OpenStreetMap${linienStand()}.</footer>`;
+    verbindeTabs();
+    verbindeLinien();
+    linienKarteZeichnen();
+    return;
+  }
+  if (ansichtJetzt === "woche") {
     document.getElementById("inhalt").innerHTML = tabs + wocheKarten() +
       `<footer>Dienstzeiten laut Dienstplan, Fahrten laut Wagenkarte. Tippe auf einen Dienst für seine Fahrten${festStand()}.</footer>`;
     verbindeTabs();
@@ -904,8 +1030,19 @@ async function startFest(code) {
 async function start() {
   const hash = location.hash.slice(1);
   const inhalt = document.getElementById("inhalt");
+  const linienLaden = ladeLinien();
+  linienLaden.then(() => { if (LINIEN && (D || FEST)) zeichne(); });
   if (hash.startsWith("2.")) return startFest(hash.slice(2));
   if (!hash.startsWith("1.")) {
+    // ohne Dienst-Link: die Linienkarte zeigen, wenn die App sie veröffentlicht hat
+    await linienLaden;
+    if (LINIEN) {
+      document.getElementById("titel").textContent = "Linienkarte";
+      document.title = "Linienkarte";
+      document.getElementById("untertitel").textContent = `${LINIEN.l.length} Linien${linienStand()}`;
+      zeichne();
+      return;
+    }
     document.getElementById("untertitel").textContent = "kein Dienst im Link";
     inhalt.innerHTML = `<div class="karte">Dieser Link enthält keinen Dienst. Bitte den Link aus der Wagenkarten-App vollständig öffnen.</div>`;
     return;
