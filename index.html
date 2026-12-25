@@ -81,6 +81,9 @@
   .tagdetails { padding: 0 0 10px; }
   .kartenflaeche { height: 260px; border-radius: 10px; overflow: hidden; margin-top: 8px; background: var(--fl); }
   .linienflaeche { height: 56vh; min-height: 300px; }
+  .ortzeile { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .ortpunkt { width: 12px; height: 12px; border-radius: 50%; background: #1a73e8; box-shadow: 0 0 0 3px rgba(26,115,232,.25); flex: none; }
+  .ortzeile.alt .ortpunkt { background: #8a9aa8; box-shadow: none; }
   .linienwahl { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; margin: 10px 0 8px; }
   .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie);
     background: var(--bg); color: var(--text); cursor: pointer; }
@@ -400,8 +403,54 @@ function ladeLeaflet() {
   return leafletLaden;
 }
 let KARTE = null;   // { div, map, ebene, fahrt } – bleibt beim Neuzeichnen erhalten
+let ORT = null;     // echter Standort, vom Fahrer in der App geteilt: { lat, lon, genau, zeit (ms) }
+// ───────── Echter Standort (ntfy.sh, nur beim festen Link) ─────────
+/** gilt 30 Minuten; danach blendet die Seite ihn aus */
+function ortFrisch() { return !!ORT && Date.now() - ORT.zeit < 30 * 60000; }
+function ortAlterText() {
+  const s = Math.max(0, Math.round((Date.now() - ORT.zeit) / 1000));
+  return s < 90 ? `vor ${s} s` : `vor ${Math.round(s / 60)} Min`;
+}
+function ortZeile() {
+  if (!ortFrisch()) return "";
+  const alt = Date.now() - ORT.zeit > 3 * 60000;
+  return `<section class="karte"><div class="ortzeile ${alt ? "alt" : ""}"><span class="ortpunkt"></span>
+    ${alt ? `Echter Standort zuletzt ${ortAlterText()}` : `Echter Standort wird geteilt · ${ortAlterText()}`}</div></section>`;
+}
+/** Kanal bei ntfy.sh wie in der App: „wk-“ + 24 Hex-Zeichen aus SHA-256("wagenkarten-standort:" + Schlüssel) */
+async function standortThema(k) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("wagenkarten-standort:" + k)));
+  return "wk-" + [...h.slice(0, 12)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function b64urlBytes(t) {
+  return Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4)), c => c.charCodeAt(0));
+}
+async function standortAbonnieren(k) {
+  try {
+    const thema = await standortThema(k);
+    const quelle = new EventSource(`https://ntfy.sh/${thema}/sse?since=30m`);
+    quelle.onmessage = async ev => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.event && m.event !== "message") return;
+        const buf = b64urlBytes(String(m.message || "").trim());
+        const roh = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, FEST.key, buf.slice(12));
+        const text = await new Response(new Blob([roh]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+        const o = JSON.parse(text);
+        if (o.aus) ORT = null;
+        else if (!ORT || o.t * 1000 >= ORT.zeit) ORT = { lat: o.la, lon: o.lo, genau: o.g, zeit: o.t * 1000 };
+        if (aktuelleAnsicht() === "jetzt") zeichne();
+      } catch (e) { /* fremde oder kaputte Nachricht */ }
+    };
+  } catch (e) { /* ohne Live-Standort */ }
+}
+
 function karteHtml(st) {
   const fi = kartenFahrt(st);
+  if ((fi == null || !D.f[fi]) && ortFrisch()) {
+    return `<section class="karte"><div class="label">Echter Standort</div><div id="kartenPlatz"></div>
+      <div class="klein" style="margin-top:6px">Blauer Punkt = echter Standort, ${ortAlterText()} gesendet.</div></section>`;
+  }
   if (fi == null || !D.f[fi]) return "";
   const r = rt[fi];
   const f = D.f[fi];
@@ -411,13 +460,17 @@ function karteHtml(st) {
   const titel = st.art === "fahrt" ? "Linienweg jetzt"
     : st.art === "warten" ? `Nächste Fahrt · ${wann}` : `Erste Fahrt · ${wann}`;
   const kopf = `<div class="label">${titel} · ${fahrtName(f)} → ${esc(name(f.h[f.h.length - 1][0]))}</div>`;
+  const ortHinweis = ortFrisch() ? ` Blauer Punkt = echter Standort, ${ortAlterText()} gesendet.` : "";
   if (!r || !r.weg || r.weg.length < 2) {
     const text = !r ? (rtFehler ? "Der Linienweg ist gerade nicht abrufbar." : "Linienweg wird geladen …")
       : "Für diese Fahrt liefert der VBB keinen Linienweg.";
+    if (ortFrisch()) {
+      return `<section class="karte">${kopf}<div id="kartenPlatz"></div><div class="klein" style="margin-top:6px">${text}${ortHinweis}</div></section>`;
+    }
     return `<section class="karte">${kopf}<div class="klein" style="margin-top:6px">${text}</div></section>`;
   }
-  const hinweis = imDienst ? "Bus-Schild = ungefähre Position laut Fahrplan und Echtzeit, keine GPS-Ortung."
-    : "Die Position des Busses erscheint, sobald der Dienst läuft.";
+  const hinweis = (imDienst ? "Bus-Schild = Position laut Fahrplan und Echtzeit."
+    : "Die Fahrplan-Position des Busses erscheint, sobald der Dienst läuft.") + ortHinweis;
   return `<section class="karte">${kopf}<div id="kartenPlatz"></div>
     <div class="klein" style="margin-top:6px">${hinweis}${st.art === "fahrt" && rt[fi + 1] && rt[fi + 1].weg ? " Gestrichelt: die Fahrt danach." : ""}</div></section>`;
 }
@@ -432,15 +485,30 @@ async function karteZeichnen(st, now) {
     KARTE.map = L.map(KARTE.div, { scrollWheelZoom: false });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      // OSM verlangt eine Herkunftsangabe (sonst „Access blocked“); nur die Adresse der Seite, nie der Link-Inhalt
+      referrerPolicy: "strict-origin",
     }).addTo(KARTE.map);
     KARTE.ebene = L.layerGroup().addTo(KARTE.map);
   }
   KARTE.map.invalidateSize();
   const fi = kartenFahrt(st);
-  const r = rt[fi];
-  if (!r || !r.weg) return;
+  const r = fi != null ? rt[fi] : null;
+  const mitWeg = !!(r && r.weg && r.weg.length >= 2);
+  const ort = ortFrisch() ? ORT : null;
+  if (!mitWeg && !ort) return;
   const gruen = getComputedStyle(document.documentElement).getPropertyValue("--gruen").trim() || "#00843D";
   KARTE.ebene.clearLayers();
+  if (ort) {
+    // echter Standort: blauer Punkt mit Genauigkeitskreis
+    if (ort.genau && ort.genau < 300) L.circle([ort.lat, ort.lon], { radius: ort.genau, color: "#1a73e8", weight: 1, fillOpacity: .12, interactive: false }).addTo(KARTE.ebene);
+    L.circleMarker([ort.lat, ort.lon], { radius: 8, color: "#fff", weight: 3, fillColor: Date.now() - ort.zeit > 180000 ? "#8a9aa8" : "#1a73e8", fillOpacity: 1 })
+      .bindTooltip(`Echter Standort · ${ortAlterText()}`).addTo(KARTE.ebene);
+  }
+  if (!mitWeg) {
+    const schl = "ort";
+    if (KARTE.fahrt !== schl) { KARTE.map.setView([ort.lat, ort.lon], 15); KARTE.fahrt = schl; }
+    return;
+  }
   const danach = st.art === "fahrt" ? rt[fi + 1] : null;
   if (danach && danach.weg) L.polyline(danach.weg, { color: "#7a8a80", weight: 4, opacity: .8, dashArray: "6 8" }).addTo(KARTE.ebene);
   L.polyline(r.weg, { color: gruen, weight: 5, opacity: .9 }).addTo(KARTE.ebene);
@@ -454,9 +522,10 @@ async function karteZeichnen(st, now) {
     L.marker(pos, { icon: L.divIcon({ className: "busmarke", html: `<span>🚌 ${esc(D.f[fi].l)}</span>`, iconSize: null, iconAnchor: [26, 12] }), zIndexOffset: 1000 })
       .addTo(KARTE.ebene);
   }
-  const schluessel = D.d + "|" + D.nr + "|" + fi;
+  // Ausschnitt nur bei neuer Fahrt (oder wenn der echte Standort dazukommt) neu setzen
+  const schluessel = D.d + "|" + D.nr + "|" + fi + (ort ? "|ort" : "");
   if (KARTE.fahrt !== schluessel) {
-    KARTE.map.fitBounds(L.latLngBounds(r.weg), { padding: [20, 20] });
+    KARTE.map.fitBounds(L.latLngBounds(ort ? [...r.weg, [ort.lat, ort.lon]] : r.weg), { padding: [20, 20] });
     KARTE.fahrt = schluessel;
   }
 }
@@ -856,6 +925,8 @@ async function linienKarteZeichnen() {
     LKARTE.map = L.map(LKARTE.div, { scrollWheelZoom: false });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      // OSM verlangt eine Herkunftsangabe (sonst „Access blocked“); nur die Adresse der Seite, nie der Link-Inhalt
+      referrerPolicy: "strict-origin",
     }).addTo(LKARTE.map);
     LKARTE.ebene = L.layerGroup().addTo(LKARTE.map);
   }
@@ -933,8 +1004,8 @@ function zeichne() {
   const offen = document.querySelector("details")?.open;
   const stJetzt = stand(now);
   document.getElementById("inhalt").innerHTML = tabs +
-    statusKarte(now) + tageKarte() + karteHtml(stJetzt) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
-    `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Zwischenhalte, Linienweg und Echtzeit vom VBB, ohne Gewähr. Karte © OpenStreetMap${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
+    statusKarte(now) + ortZeile() + tageKarte() + karteHtml(stJetzt) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
+    `<footer>Zeiten laut Wagenkarte (Soll)${ortFrisch() ? ", blauer Punkt = vom Fahrer geteilter Standort" : ", keine GPS-Ortung"}. Zwischenhalte, Linienweg und Echtzeit vom VBB, ohne Gewähr. Karte © OpenStreetMap${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
   if (offen) document.querySelector("details").open = true;
   verbindeTabs();
   karteZeichnen(stJetzt, now);
@@ -1018,6 +1089,7 @@ async function startFest(code) {
     return;
   }
   document.getElementById("untertitel").textContent = "fester Link · wird geladen …";
+  standortAbonnieren(k);
   await festAktualisieren(true);
   setInterval(zeichne, 20000);
   setInterval(echtzeitRunde, 60000);
