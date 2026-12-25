@@ -64,6 +64,21 @@
   footer { font-size: 12px; color: var(--leise); margin-top: 16px; }
   .balken { height: 6px; background: var(--fl2); border-radius: 3px; overflow: hidden; margin-top: 8px; }
   .balken > div { height: 100%; background: var(--gruen); }
+  .tabs { display: flex; gap: 4px; margin: 0 0 12px; background: var(--fl); border-radius: 12px; padding: 4px; }
+  .tabs button { flex: 1; font: inherit; font-weight: 700; font-size: 15px; padding: 8px; border: 0; border-radius: 9px;
+    background: none; color: var(--text); cursor: pointer; }
+  .tabs button.an { background: var(--gruen); color: #fff; }
+  ul.woche { list-style: none; margin: 4px 0 0; padding: 0; }
+  ul.woche > li { border-bottom: 1px solid var(--linie); }
+  ul.woche > li:last-child { border-bottom: 0; }
+  .tagzeile { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 9px 0; font: inherit; color: inherit;
+    background: none; border: 0; text-align: left; }
+  button.tagzeile { cursor: pointer; }
+  .tagzeile .tag { min-width: 86px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tagzeile .pfeil { color: var(--leise); font-weight: 700; }
+  .chip { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 6px; background: var(--gruen); color: #fff;
+    margin-left: 6px; white-space: nowrap; }
+  .tagdetails { padding: 0 0 10px; }
 </style>
 </head>
 <body>
@@ -86,6 +101,9 @@ let rt = {};             // Echtzeit je Fahrt-Index
 let FEST = null;         // fester Link: { id, key, plan, geladen }
 let suche = "";
 let mehr = false;        // „Nächste Halte“ ausgeklappt
+let ansicht = "jetzt";   // fester Link: „jetzt“ oder „woche“
+try { if (localStorage.getItem("ansicht") === "woche") ansicht = "woche"; } catch (e) {}
+let offenerTag = null;   // Wochenansicht: aufgeklappter Dienst (Datum)
 let rtFehler = "";
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -454,6 +472,81 @@ function tageKarte() {
   });
   return zeilen.length ? `<section class="karte"><div class="label">${D ? "Bis dahin" : "Die nächsten Tage"}</div><ul class="halte">${zeilen.join("")}</ul></section>` : "";
 }
+// ───────── Wochenansicht (fester Link) ─────────
+function tabsHtml() {
+  return `<nav class="tabs"><button data-ansicht="jetzt" class="${ansicht === "jetzt" ? "an" : ""}">Jetzt</button>` +
+    `<button data-ansicht="woche" class="${ansicht === "woche" ? "an" : ""}">Woche</button></nav>`;
+}
+/** ISO-Kalenderwoche */
+function kw(ms) {
+  const d = new Date(ms);
+  d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7 + 3);
+  const erster = Date.UTC(d.getUTCFullYear(), 0, 4);
+  return 1 + Math.round(((d.getTime() - erster) / 864e5 - 3 + (new Date(erster).getUTCDay() + 6) % 7) / 7);
+}
+const isoTag = ms => new Date(ms).toISOString().slice(0, 10);
+/** Fahrten eines Dienstes (für die aufgeklappte Zeile) */
+function fahrtenVon(d) {
+  const nm = si => esc(d.s[si] ? d.s[si][0] : "?");
+  return d.f.map(f => {
+    const ab = f.h[0], an = f.h[f.h.length - 1];
+    const u = (d.u || []).find(x => Math.abs(x[1] - ab[1]) <= 1 && x[0] === ab[0]);
+    const wechsel = u && d.u.indexOf(u) > 0 ? `<div class="klein">— Buswechsel an ${nm(u[0])} —</div>` : "";
+    return `${wechsel}<div class="fahrt">${badge(f)}<span class="zeit">${uhr(ab[1])}</span> ${nm(ab[0])} → <span class="zeit">${uhr(an[1])}</span> ${nm(an[0])}</div>`;
+  }).join("");
+}
+function tagZeile(ms, heute, jetzt) {
+  const datum = isoTag(ms);
+  const [y, m, t] = datum.split("-").map(Number);
+  const label = ms === heute ? "Heute" : ms === heute + 864e5 ? "Morgen" : tagKurz(y, m, t);
+  const d = (FEST.plan.l || []).find(x => x.d === datum);
+  if (d) {
+    const beginn = zeitpunktAm(y, m, t, d.b).getTime(), ende = zeitpunktAm(y, m, t, d.e).getTime();
+    const chip = jetzt >= beginn && jetzt < ende ? `<span class="chip">läuft</span>` : "";
+    const vorbei = jetzt >= ende;
+    const linien = [...new Set(d.f.filter(f => !f.x && f.l).map(f => f.l))].join(", ");
+    const offen = offenerTag === datum;
+    return `<li><button class="tagzeile ${vorbei ? "vorbei" : ""}" data-tag="${datum}">
+        <span class="tag">${label}</span>
+        <span class="name"><b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>
+          <span class="klein">Dienst ${esc(d.nr)}${linien ? ` · Linie ${esc(linien)}` : ""}</span></span>
+        <span class="pfeil">${offen ? "▾" : "›"}</span></button>
+      ${offen ? `<div class="tagdetails">${fahrtenVon(d)}</div>` : ""}</li>`;
+  }
+  const x = (FEST.plan.x || []).find(e => e[0] === datum);
+  let was = `<span class="klein">keine Angabe</span>`;
+  if (x) {
+    const [, a, txt] = x;
+    was = a === "D" ? `<b>Dienst ${esc(txt)}</b><br><span class="klein">Fahrten nicht bekannt</span>`
+      : a === "F" ? "frei" : a === "U" ? "Urlaub" : esc(txt || "–");
+  }
+  return `<li><div class="tagzeile"><span class="tag">${label}</span><span class="name">${was}</span></div></li>`;
+}
+function wocheKarten() {
+  const b = berlin(new Date());
+  const heute = Date.UTC(b.y, b.m - 1, b.d);
+  const jetzt = Date.now();
+  const bisSonntag = (7 - new Date(heute).getUTCDay()) % 7;
+  const wochen = [["Diese Woche", 0, bisSonntag], ["Nächste Woche", bisSonntag + 1, bisSonntag + 7]];
+  return wochen.map(([titel, von, bis]) => {
+    const tage = [];
+    for (let i = von; i <= bis; i++) tage.push(tagZeile(heute + i * 864e5, heute, jetzt));
+    return `<section class="karte"><div class="label">${titel} · KW ${kw(heute + von * 864e5)}</div><ul class="woche">${tage.join("")}</ul></section>`;
+  }).join("");
+}
+function verbindeTabs() {
+  document.querySelectorAll("[data-ansicht]").forEach(k => k.addEventListener("click", () => {
+    ansicht = k.dataset.ansicht;
+    try { localStorage.setItem("ansicht", ansicht); } catch (e) {}
+    zeichne();
+    window.scrollTo(0, 0);
+  }));
+  document.querySelectorAll("[data-tag]").forEach(k => k.addEventListener("click", () => {
+    offenerTag = offenerTag === k.dataset.tag ? null : k.dataset.tag;
+    zeichne();
+  }));
+}
+
 function festStand() {
   const t = FEST && FEST.plan && FEST.plan.t;
   if (!t) return "";
@@ -463,12 +556,20 @@ function festStand() {
 }
 
 function zeichne() {
+  const tabs = FEST && FEST.plan ? tabsHtml() : "";
+  if (tabs && ansicht === "woche") {
+    document.getElementById("inhalt").innerHTML = tabs + wocheKarten() +
+      `<footer>Dienstzeiten laut Dienstplan, Fahrten laut Wagenkarte. Tippe auf einen Dienst für seine Fahrten${festStand()}.</footer>`;
+    verbindeTabs();
+    return;
+  }
   if (!D) {
     if (FEST && FEST.plan) {
-      document.getElementById("inhalt").innerHTML =
+      document.getElementById("inhalt").innerHTML = tabs +
         `<section class="karte status"><div class="label">Fester Link</div><div class="gross">Kein Dienst geplant</div>
          <div class="mittel">In den nächsten Tagen ist kein Dienst mit Fahrten bekannt.</div></section>` + tageKarte() +
         `<footer>Zeiten laut Wagenkarte (Soll)${festStand()}.</footer>`;
+      verbindeTabs();
     }
     return;
   }
@@ -476,10 +577,11 @@ function zeichne() {
   const aktiv = document.activeElement && document.activeElement.id === "suche";
   const pos = aktiv ? document.activeElement.selectionStart : null;
   const offen = document.querySelector("details")?.open;
-  document.getElementById("inhalt").innerHTML =
+  document.getElementById("inhalt").innerHTML = tabs +
     statusKarte(now) + tageKarte() + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
     `<footer>Zeiten laut Wagenkarte (Soll), keine GPS-Ortung. Zwischenhalte und Echtzeit vom VBB, ohne Gewähr${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
   if (offen) document.querySelector("details").open = true;
+  verbindeTabs();
   document.getElementById("mehr")?.addEventListener("click", () => { mehr = !mehr; zeichne(); });
   const feld = document.getElementById("suche");
   feld.addEventListener("input", e => { suche = e.target.value; zeichne(); });
