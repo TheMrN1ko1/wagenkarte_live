@@ -88,6 +88,21 @@
   .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie);
     background: var(--bg); color: var(--text); cursor: pointer; }
   .linienwahl button.an { background: var(--gruen); color: #fff; border-color: var(--gruen); }
+  /* Haltestellen eines Fahrtwegs als Linienband */
+  details.lweg { border-bottom: 1px solid var(--linie); }
+  details.lweg:last-of-type { border-bottom: 0; }
+  details.lweg summary { font-weight: 400; padding: 9px 0; }
+  details.lweg summary .mehr { color: var(--gruen); font-weight: 600; white-space: nowrap; }
+  ol.lhalte { list-style: none; margin: 2px 0 10px; padding: 0; }
+  ol.lhalte li { position: relative; padding: 6px 0 6px 34px; cursor: pointer; font-weight: 600; }
+  ol.lhalte li::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 4px; background: var(--gruen); }
+  ol.lhalte li:first-child::before { top: 50%; }
+  ol.lhalte li:last-child::before { bottom: 50%; }
+  ol.lhalte li::after { content: ""; position: absolute; left: 6px; top: 50%; width: 10px; height: 10px; margin-top: -7.5px;
+    border-radius: 50%; border: 3px solid var(--gruen); background: var(--bg); }
+  ol.lhalte li.zw { font-weight: 400; color: var(--leise); }
+  ol.lhalte li.zw::after { left: 8px; width: 6px; height: 6px; margin-top: -5.5px; }
+  ol.lhalte li:hover, ol.lhalte li.fokus { background: var(--fl2); border-radius: 8px; }
   .busmarke span { display: inline-block; background: var(--gruen); color: #fff; font-weight: 700; font-size: 12px;
     line-height: 1; padding: 4px 6px; border-radius: 6px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
     white-space: nowrap; }
@@ -123,6 +138,8 @@ let offenerTag = null;   // Wochenansicht: aufgeklappter Dienst (Datum)
 let LINIEN = null;       // Linienkarte aus linien.json (von der App veröffentlicht, ohne Dienstdaten)
 let linienAuswahl = null; // null = alle Linien
 let LKARTE = null;        // Karte der Linienkarte, bleibt beim Neuzeichnen erhalten
+const LWEG_OFFEN = new Set(); // aufgeklappte Fahrtwege („Linie|Nr“), bleiben beim Neuzeichnen offen
+let linienFokus = null;   // in der Liste angetippte Haltestelle {linie, w, k, nr}
 let rtFehler = "";
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -903,8 +920,17 @@ function linienKarten() {
   const linie = linienAuswahl && LINIEN.l.find(l => l.n === linienAuswahl);
   const knoepfe = [`<button data-linie="" class="${linie ? "" : "an"}">Alle</button>`]
     .concat(LINIEN.l.map(l => `<button data-linie="${esc(l.n)}" class="${linie && linie.n === l.n ? "an" : ""}">${esc(l.n)}</button>`)).join("");
+  // je Fahrtweg alle Haltestellen in Fahrtreihenfolge zum Aufklappen (Antippen zeigt sie auf der Karte)
   const info = linie
-    ? linie.w.map(w => `<div class="fahrt"><b>${esc(w.a)}</b> → <b>${esc(w.b)}</b> <span class="klein">· ${w.h.length} Halte</span></div>`).join("")
+    ? linie.w.map((w, wi) => {
+        const id = `${linie.n}|${wi}`;
+        const fk = linienFokus && linienFokus.linie === linie.n && linienFokus.w === wi ? linienFokus.k : -1;
+        const halte = (w.h || []).map(([n, , , wk], k) =>
+          `<li class="${wk ? "" : "zw"} ${k === fk ? "fokus" : ""}" data-lhalt="${wi}|${k}">${esc(n)}</li>`).join("");
+        return `<details class="lweg" data-lweg="${esc(id)}" ${LWEG_OFFEN.has(id) ? "open" : ""}>
+          <summary><b>${esc(w.a)}</b> → <b>${esc(w.b)}</b> <span class="mehr">· ${(w.h || []).length} Haltestellen</span></summary>
+          <ol class="lhalte">${halte}</ol></details>`;
+      }).join("") + `<div class="klein">Fett: Halte mit Zeit in der Wagenkarte, hell: weitere Halte laut VBB. Antippen zeigt die Haltestelle auf der Karte.</div>`
     : `<div class="klein">${LINIEN.l.length} Linien, jede in eigener Farbe. Tippe auf eine Linie in der Karte oder auf ihre Nummer.</div>`;
   return `<section class="karte"><div class="label">Linienkarte · ${linie ? `Linie ${esc(linie.n)}` : "Alle Linien"}</div>
     <div id="linienPlatz"></div><div class="linienwahl">${knoepfe}</div>${info}</section>`;
@@ -912,7 +938,18 @@ function linienKarten() {
 function verbindeLinien() {
   document.querySelectorAll("[data-linie]").forEach(k => k.addEventListener("click", () => {
     linienAuswahl = k.dataset.linie || null;
+    linienFokus = null;
     zeichne();
+  }));
+  document.querySelectorAll("details[data-lweg]").forEach(d => d.addEventListener("toggle", () => {
+    if (d.open) LWEG_OFFEN.add(d.dataset.lweg); else LWEG_OFFEN.delete(d.dataset.lweg);
+  }));
+  document.querySelectorAll("[data-lhalt]").forEach(li => li.addEventListener("click", () => {
+    const [w, k] = li.dataset.lhalt.split("|").map(Number);
+    linienFokus = { linie: linienAuswahl, w, k, nr: (linienFokus ? linienFokus.nr : 0) + 1 };
+    zeichne();
+    const platz = document.getElementById("linienPlatz");
+    if (platz) platz.scrollIntoView({ behavior: "smooth", block: "center" });
   }));
 }
 async function linienKarteZeichnen() {
@@ -942,24 +979,36 @@ async function linienKarteZeichnen() {
       punkte.push(...w.pts);
       L.polyline(w.pts, { color: LINIEN_FARBEN[i % LINIEN_FARBEN.length], weight: 4, opacity: .85 })
         .bindTooltip(`Linie ${esc(l.n)}`, { sticky: true })
-        .on("click", () => { linienAuswahl = l.n; zeichne(); })
+        .on("click", () => { linienAuswahl = l.n; linienFokus = null; zeichne(); })
         .addTo(LKARTE.ebene);
     }));
   } else {
+    // Name schon in einem anderen Fahrtweg gezeigt (meist Gegenrichtung): nicht nochmal; innerhalb eines Fahrtwegs
+    // bleiben gleichnamige Halte an anderem Ort (zwei getrennt angefahrene Halte)
     const gesehen = new Set();
     linie.w.forEach(w => {
       if (w.pts.length >= 2) { punkte.push(...w.pts); L.polyline(w.pts, { color: gruen, weight: 5, opacity: .9 }).addTo(LKARTE.ebene); }
-      (w.h || []).forEach(([n, lat, lon, wk]) => {
+      const halte = w.h || [];
+      halte.forEach(([n, lat, lon, wk]) => {
         if (gesehen.has(n)) return;
-        gesehen.add(n);
         L.circleMarker([lat, lon], { radius: wk ? 6 : 4, color: gruen, weight: 2, fillColor: "#fff", fillOpacity: 1 })
           .bindTooltip(esc(n)).addTo(LKARTE.ebene);
       });
+      halte.forEach(([n]) => gesehen.add(n));
     });
   }
-  const schluessel = linie ? linie.n : "alle";
-  if (LKARTE.ausschnitt !== schluessel && punkte.length) {
-    LKARTE.map.fitBounds(L.latLngBounds(punkte), { padding: [16, 16] });
+  // in der Liste angetippte Haltestelle hervorheben und dorthin zoomen
+  const fokus = linie && linienFokus && linienFokus.linie === linie.n && linie.w[linienFokus.w]
+    && (linie.w[linienFokus.w].h || [])[linienFokus.k];
+  if (fokus) {
+    const [n, lat, lon] = fokus;
+    L.circleMarker([lat, lon], { radius: 10, color: gruen, weight: 4, fillColor: gruen, fillOpacity: .35 })
+      .bindTooltip(esc(n), { permanent: true, direction: "top", offset: [0, -8] }).addTo(LKARTE.ebene);
+  }
+  const schluessel = fokus ? `halt|${linienFokus.nr}` : linie ? linie.n : "alle";
+  if (LKARTE.ausschnitt !== schluessel && (fokus || punkte.length)) {
+    if (fokus) LKARTE.map.setView([fokus[1], fokus[2]], 16);
+    else LKARTE.map.fitBounds(L.latLngBounds(punkte), { padding: [16, 16] });
     LKARTE.ausschnitt = schluessel;
   }
 }
