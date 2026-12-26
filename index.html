@@ -669,7 +669,8 @@ function haltRt(x) {
   return x.wk || Math.round(x.sek / 60) >= 1 ? rtText(x.sek, false) : "";
 }
 function haltZeile(x, cls, nachName) {
-  const zeichen = x.wk ? badge(x.f) : `<span class="punkt"></span>`;
+  // Liniensymbol an jedem Halt, auch an den Zwischenhalten vom VBB (die bleiben in hellerer Schrift)
+  const zeichen = badge(x.f);
   return `<li class="${x.wk ? "" : "zw"} ${cls || ""}"><span class="zeit">${uhr(x.m)}</span><span class="name">${zeichen}${esc(x.n)}${nachName || ""}</span>${haltRt(x)}</li>`;
 }
 
