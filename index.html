@@ -59,6 +59,7 @@
     border: 1px solid var(--linie); background: var(--bg); color: var(--text); }
   details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
   .fahrt { padding: 8px 0; border-bottom: 1px solid var(--linie); }
+  .erledigt { text-decoration: line-through; opacity: .5; }
   .fahrt:last-child { border-bottom: 0; }
   .fehler { color: var(--rot); }
   footer { font-size: 12px; color: var(--leise); margin-top: 16px; }
@@ -788,15 +789,24 @@ function kw(ms) {
   return 1 + Math.round(((d.getTime() - erster) / 864e5 - 3 + (new Date(erster).getUTCDay() + 6) % 7) / 7);
 }
 const isoTag = ms => new Date(ms).toISOString().slice(0, 10);
-/** Fahrten eines Dienstes (für die aufgeklappte Zeile) */
-function fahrtenVon(d, nur) {
+/** Fahrten eines Dienstes (für die aufgeklappte Zeile). [jetzt] (ms) nur beim laufenden Dienst: bereits gefahrene
+ *  Fahrten werden durchgestrichen, die aktuelle hervorgehoben. */
+function fahrtenVon(d, nur, jetzt) {
   const nm = si => esc(d.s[si] ? d.s[si][0] : "?");
-  return d.f.filter(nur || (() => true)).map(f => {
+  const [y, m, t] = d.d.split("-").map(Number);
+  let erledigt = 0;
+  const html = d.f.filter(nur || (() => true)).map(f => {
     const ab = f.h[0], an = f.h[f.h.length - 1];
+    const fertig = jetzt != null && jetzt >= zeitpunktAm(y, m, t, an[1]).getTime();
+    const aktiv = jetzt != null && !fertig && jetzt >= zeitpunktAm(y, m, t, ab[1]).getTime();
+    if (fertig) erledigt++;
     const u = (d.u || []).find(x => Math.abs(x[1] - ab[1]) <= 1 && x[0] === ab[0]);
-    const wechsel = u && d.u.indexOf(u) > 0 ? `<div class="klein">— Buswechsel an ${nm(u[0])} —</div>` : "";
-    return `${wechsel}<div class="fahrt">${badge(f)}<span class="zeit">${uhr(ab[1])}</span> ${nm(ab[0])} → <span class="zeit">${uhr(an[1])}</span> ${nm(an[0])}</div>`;
+    const wechsel = u && d.u.indexOf(u) > 0
+      ? `<div class="klein ${fertig ? "erledigt" : ""}">— Buswechsel an ${nm(u[0])} —</div>` : "";
+    return `${wechsel}<div class="fahrt ${fertig ? "erledigt" : ""} ${aktiv ? "jetzt" : ""}">${badge(f)}<span class="zeit">${uhr(ab[1])}</span> ${nm(ab[0])} → <span class="zeit">${uhr(an[1])}</span> ${nm(an[0])}${aktiv ? ` <span class="chip">jetzt</span>` : ""}</div>`;
   }).join("");
+  const kopf = erledigt ? `<div class="klein">✓ ${erledigt} ${erledigt === 1 ? "Fahrt" : "Fahrten"} schon gefahren (durchgestrichen)</div>` : "";
+  return kopf + html;
 }
 /** Fahrten, die nach Mitternacht enden (Nachtteil eines Dienstes) */
 const nachMitternacht = f => f.h[f.h.length - 1][1] > 1440;
@@ -821,20 +831,21 @@ function tagZeile(ms, heute, jetzt) {
       vorbei: jetzt >= vEnde,
       inhalt: `<span class="klein">🌙 Nachtdienst vom Vortag</span>${laeuftNoch ? `<span class="chip">läuft</span>` : ""}<br>` +
         `<b>bis ${uhr(vor.e)} Uhr</b>${nachtLinien ? `<br><span class="klein">nach Mitternacht: ${esc(nachtLinien)}</span>` : ""}`,
-      details: () => fahrtenVon(vor, nachMitternacht),
+      details: () => fahrtenVon(vor, nachMitternacht, laeuftNoch ? jetzt : null),
     });
   }
 
   const d = (FEST.plan.l || []).find(x => x.d === datum);
   if (d) {
     const beginn = zeitpunktAm(y, m, t, d.b).getTime(), ende = zeitpunktAm(y, m, t, d.e).getTime();
-    const chip = jetzt >= beginn && jetzt < ende ? `<span class="chip">läuft</span>` : "";
+    const laeuft = jetzt >= beginn && jetzt < ende;
+    const chip = laeuft ? `<span class="chip">läuft</span>` : "";
     teile.push({
       schluessel: datum,
       vorbei: jetzt >= ende,
       inhalt: `<b>${uhr(d.b)}–${uhr(d.e)}</b>${d.e >= 1440 ? ' <span class="klein">(+1)</span>' : ""}${chip}<br>` +
         `<span class="klein">${esc(linienText(d))}</span>`,
-      details: () => fahrtenVon(d),
+      details: () => fahrtenVon(d, null, laeuft ? jetzt : null),
     });
   } else {
     const x = (FEST.plan.x || []).find(e => e[0] === datum);
