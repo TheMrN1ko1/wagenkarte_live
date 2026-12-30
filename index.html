@@ -885,7 +885,7 @@ function aktuelleAnsicht() {
 function tabsHtml() {
   const reiter = [];
   if (D || FEST) reiter.push(["jetzt", "Jetzt"]);
-  if (FEST && FEST.plan) reiter.push(["woche", "Woche"]);
+  if (FEST && FEST.plan) reiter.push(["woche", "2 Wochen"]);
   if (LINIEN) reiter.push(["linien", "Linien"]);
   if (reiter.length < 2) return "";
   const a = aktuelleAnsicht();
@@ -978,17 +978,23 @@ function tagZeile(ms, heute, jetzt) {
   }).join("");
   return `<li>${html}</li>`;
 }
+/** Die nächsten 14 Tage ab heute (Wunsch des Nutzers „die nächsten 2 Wochen“), nach Kalenderwochen gruppiert.
+ *  Die App lädt die Dienste bis 14 Tage voraus hoch. */
+const TAGE_ANZEIGE = 14;
 function wocheKarten() {
   const b = berlin(new Date());
   const heute = Date.UTC(b.y, b.m - 1, b.d);
   const jetzt = Date.now();
-  const bisSonntag = (7 - new Date(heute).getUTCDay()) % 7;
-  const wochen = [["Diese Woche", 0, bisSonntag], ["Nächste Woche", bisSonntag + 1, bisSonntag + 7]];
-  return wochen.map(([titel, von, bis]) => {
-    const tage = [];
-    for (let i = von; i <= bis; i++) tage.push(tagZeile(heute + i * 864e5, heute, jetzt));
-    return `<section class="karte"><div class="label">${titel} · KW ${kw(heute + von * 864e5)}</div><ul class="woche">${tage.join("")}</ul></section>`;
-  }).join("");
+  const titel = ["Diese Woche", "Nächste Woche", "Übernächste Woche"];
+  const gruppen = [];
+  for (let i = 0; i < TAGE_ANZEIGE; i++) {
+    const ms = heute + i * 864e5;
+    const w = kw(ms);
+    if (!gruppen.length || gruppen[gruppen.length - 1].kw !== w) gruppen.push({ kw: w, tage: [] });
+    gruppen[gruppen.length - 1].tage.push(tagZeile(ms, heute, jetzt));
+  }
+  return gruppen.map((g, i) =>
+    `<section class="karte"><div class="label">${titel[i] || "Danach"} · KW ${g.kw}</div><ul class="woche">${g.tage.join("")}</ul></section>`).join("");
 }
 function verbindeTabs() {
   document.querySelectorAll("[data-ansicht]").forEach(k => k.addEventListener("click", () => {
