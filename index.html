@@ -7,114 +7,134 @@
 <meta name="referrer" content="no-referrer">
 <title>Live-Dienst</title>
 <style>
+  /* Gestaltung „klar und ruhig“ wie in der App: hellgrauer Grund, weiße Karten mit dünnem Rand,
+     große Uhrzeiten, Linien als Schilder (Bus lila, Nacht dunkelblau) */
   :root {
-    --gruen: #00843D; --gruen-dunkel: #005C2B; --gruen-hell: #C8EFD3; --auf-gruen: #fff;
-    --bg: #ffffff; --fl: #EFF3EE; --fl2: #E3E9E2; --text: #181D19; --leise: #5b645b; --linie: #C1C9BF;
-    --rot: #B3261E; --gelb: #8a5a00; --gelb-bg: #FFF1C2; --ok: #00843D;
+    --gruen: #00843D; --gruen-dunkel: #005C2B; --gruen-hell: #E4F3EA; --gut-text: #0B4F28; --auf-gruen: #fff;
+    --bg: #F3F6F4; --fl: #FFFFFF; --fl2: #E4EAE6; --text: #17201A; --leise: #59655D; --linie: #E1E8E3; --linie2: #C9D4CC;
+    --rot: #B3261E; --gelb: #8A4B00; --gelb-bg: #FFF3E0; --ok: #00843D; --bus: #A5027D; --nacht: #1F2A44;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --gruen: #00843D; --gruen-dunkel: #00522A; --gruen-hell: #00522A; --auf-gruen: #fff;
-      --bg: #101410; --fl: #1C211C; --fl2: #272B26; --text: #DFE4DD; --leise: #A9B2A7; --linie: #414941;
-      --rot: #FFB4AB; --gelb: #FFD54F; --gelb-bg: #3a3000; --ok: #6EDB8F;
+      --gruen: #00843D; --gruen-dunkel: #00522A; --gruen-hell: #183A25; --gut-text: #9CE7B3; --auf-gruen: #fff;
+      --bg: #0F1411; --fl: #1A211C; --fl2: #232C26; --text: #E6EDE7; --leise: #A6B3A9; --linie: #2C3730; --linie2: #3A463E;
+      --rot: #FFB4AB; --gelb: #F6C177; --gelb-bg: #3A2A12; --ok: #6EDB8F; --bus: #A5027D; --nacht: #33416A;
     }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { background: var(--gruen); color: var(--auf-gruen); padding: 14px 16px 16px; }
-  header h1 { margin: 0; font-size: 20px; }
-  header .sub { opacity: .9; font-size: 14px; }
+    font: 16px/1.45 Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+  header { max-width: 640px; margin: 0 auto; padding: 22px 20px 6px; }
+  header h1 { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.2; }
+  header .sub { color: var(--leise); font-size: 14px; margin-top: 2px; }
+  .livezeile { display: none; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--ok); margin-bottom: 4px; }
+  header.imdienst .livezeile { display: flex; }
+  .livepunkt { width: 10px; height: 10px; border-radius: 50%; background: var(--gruen); box-shadow: 0 0 0 4px var(--gruen-hell);
+    animation: puls 2s ease-in-out infinite; }
+  @keyframes puls { 50% { box-shadow: 0 0 0 7px var(--gruen-hell); } }
+  @media (prefers-reduced-motion: reduce) { .livepunkt { animation: none; } }
   main { max-width: 640px; margin: 0 auto; padding: 12px 16px 32px; }
-  .karte { background: var(--fl); border-radius: 16px; padding: 14px 16px; margin: 0 0 12px; }
-  .status { background: var(--gruen-hell); }
-  @media (prefers-color-scheme: dark) { .status { background: #00522A; } }
-  .label { font-size: 13px; font-weight: 600; color: var(--leise); text-transform: none; }
-  .status .label { color: inherit; opacity: .8; }
-  .gross { font-size: 26px; font-weight: 800; line-height: 1.2; margin: 2px 0; }
-  .mittel { font-size: 17px; font-weight: 600; }
+  .karte { background: var(--fl); border: 1px solid var(--linie); border-radius: 20px; padding: 16px 18px; margin: 0 0 12px; }
+  .status { padding: 18px; }
+  .kopfzeile { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .label { font-size: 13px; font-weight: 500; color: var(--leise); }
+  .status .label { display: inline-block; background: var(--gruen-hell); color: var(--gut-text); font-size: 12px; font-weight: 700;
+    letter-spacing: .03em; padding: 4px 10px; border-radius: 999px; }
+  .karte > .label { display: block; margin-bottom: 6px; }
+  .status .kopfzeile .label { margin: 0; }
+  .gross { font-size: 30px; font-weight: 700; line-height: 1.15; margin: 2px 0; }
+  .mittel { font-size: 16px; font-weight: 500; }
   .klein { font-size: 13px; color: var(--leise); }
-  .badge { display: inline-block; min-width: 38px; text-align: center; padding: 1px 7px; border-radius: 6px;
-    background: var(--gruen); color: #fff; font-weight: 700; font-size: 13px; margin-right: 6px; }
-  .badge.leer { background: var(--linie); color: var(--text); }
-  .rt { font-weight: 700; font-size: 13px; padding: 0 6px; border-radius: 6px; white-space: nowrap; }
+  .linienzeile { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
+  .linienzeile .ziel { font-size: 20px; font-weight: 500; }
+  .naechster { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  .grosszeit { font-size: 34px; font-weight: 700; line-height: 1; }
+  .haltname { font-size: 26px; font-weight: 700; line-height: 1.2; margin-top: 2px; }
+  .gruen { color: var(--ok); font-weight: 600; }
+  .enden { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--leise); margin-top: 6px; }
+  .enden span:last-child { text-align: right; }
+  .badge { display: inline-block; min-width: 36px; text-align: center; padding: 1px 7px; border-radius: 6px;
+    background: var(--bus); color: #fff; font-weight: 700; font-size: 13px; margin-right: 6px; }
+  .badge.nacht { background: var(--nacht); }
+  .badge.gross { font-size: 17px; padding: 3px 10px; border-radius: 8px; min-width: 44px; margin: 0; line-height: 1.4; }
+  .badge.leer { background: none; color: var(--leise); box-shadow: inset 0 0 0 1.5px var(--linie2); }
+  .rt { font-weight: 700; font-size: 13px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
   .rt.ok { color: var(--ok); }
   .rt.spaet { color: var(--gelb); background: var(--gelb-bg); }
   .rt.aus { color: #fff; background: var(--rot); }
   ul.halte { list-style: none; margin: 6px 0 0; padding: 0; }
-  ul.halte li { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--linie); align-items: baseline; }
+  ul.halte li { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--linie); align-items: baseline; }
   ul.halte li:last-child { border-bottom: 0; }
-  .zeit { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 48px; }
+  .zeit { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 48px; }
   .name { flex: 1; min-width: 0; }
   .vorbei { opacity: .45; }
-  ul.halte li.zw { padding: 5px 0; font-size: 15px; color: var(--leise); }
-  ul.halte li.zw .zeit { font-weight: 500; }
-  .punkt { display: inline-block; min-width: 38px; margin-right: 6px; text-align: center; }
+  ul.halte li.zw { padding: 6px 0; font-size: 15px; color: var(--leise); }
+  ul.halte li.zw .zeit { font-weight: 400; }
+  .punkt { display: inline-block; min-width: 36px; margin-right: 6px; text-align: center; }
   .punkt::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-    background: var(--linie); vertical-align: middle; }
-  button.mehr { margin-top: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--ok);
-    background: none; border: 0; padding: 6px 0; cursor: pointer; }
-  .jetzt { color: var(--gruen); font-weight: 700; }
-  input[type=search] { width: 100%; font: inherit; padding: 10px 12px; border-radius: 10px;
-    border: 1px solid var(--linie); background: var(--bg); color: var(--text); }
-  details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
-  .fahrt { padding: 8px 0; border-bottom: 1px solid var(--linie); }
+    background: var(--linie2); vertical-align: middle; }
+  button.mehr { margin-top: 6px; font: inherit; font-size: 15px; font-weight: 500; color: var(--ok);
+    background: none; border: 0; padding: 8px 0; min-height: 44px; cursor: pointer; }
+  .jetzt { color: var(--ok); font-weight: 700; }
+  input[type=search] { width: 100%; font: inherit; padding: 11px 14px; border-radius: 12px;
+    border: 1px solid var(--linie2); background: var(--bg); color: var(--text); }
+  details summary { cursor: pointer; font-weight: 500; padding: 4px 0; }
+  .fahrt { padding: 9px 0; border-bottom: 1px solid var(--linie); }
   .erledigt { text-decoration: line-through; opacity: .5; }
   .fahrt:last-child { border-bottom: 0; }
   .fehler { color: var(--rot); }
-  footer { font-size: 12px; color: var(--leise); margin-top: 16px; }
-  .balken { height: 6px; background: var(--fl2); border-radius: 3px; overflow: hidden; margin-top: 8px; }
-  .balken > div { height: 100%; background: var(--gruen); }
-  .tabs { display: flex; gap: 4px; margin: 0 0 12px; background: var(--fl); border-radius: 12px; padding: 4px; }
-  .tabs button { flex: 1; font: inherit; font-weight: 700; font-size: 15px; padding: 8px; border: 0; border-radius: 9px;
-    background: none; color: var(--text); cursor: pointer; }
-  .tabs button.an { background: var(--gruen); color: #fff; }
+  footer { font-size: 12px; color: var(--leise); margin: 16px 4px 0; line-height: 1.5; }
+  .balken { height: 6px; background: var(--linie); border-radius: 3px; overflow: hidden; margin-top: 12px; }
+  .balken > div { height: 100%; background: var(--gruen); border-radius: 3px; }
+  .tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; margin: 0 0 14px;
+    background: var(--fl2); border-radius: 14px; padding: 4px; }
+  .tabs button { font: inherit; font-weight: 400; font-size: 15px; min-height: 40px; padding: 6px; border: 0; border-radius: 10px;
+    background: none; color: var(--leise); cursor: pointer; }
+  .tabs button.an { background: var(--fl); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
   ul.woche { list-style: none; margin: 4px 0 0; padding: 0; }
   ul.woche > li { border-bottom: 1px solid var(--linie); }
   ul.woche > li:last-child { border-bottom: 0; }
-  .tagzeile { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 9px 0; font: inherit; color: inherit;
+  .tagzeile { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 11px 0; font: inherit; color: inherit;
     background: none; border: 0; text-align: left; }
   button.tagzeile { cursor: pointer; }
-  .tagzeile .tag { min-width: 86px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tagzeile .tag { min-width: 86px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .tagzeile .pfeil { color: var(--leise); font-weight: 700; }
-  .chip { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 6px; background: var(--gruen); color: #fff;
+  .chip { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--gruen-hell); color: var(--gut-text);
     margin-left: 6px; white-space: nowrap; }
   .tagdetails { padding: 0 0 10px; }
-  .kartenflaeche { height: 260px; border-radius: 10px; overflow: hidden; margin-top: 8px; background: var(--fl); }
+  .kartenflaeche { height: 260px; border-radius: 14px; overflow: hidden; margin-top: 10px; background: var(--fl2); }
   .linienflaeche { height: 56vh; min-height: 300px; }
-  .ortzeile { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-  .ortpunkt { width: 12px; height: 12px; border-radius: 50%; background: #1a73e8; box-shadow: 0 0 0 3px rgba(26,115,232,.25); flex: none; }
+  .ortzeile { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+  .ortpunkt { width: 12px; height: 12px; border-radius: 50%; background: #1565C0; box-shadow: 0 0 0 3px rgba(21,101,192,.25); flex: none; }
   .ortzeile.alt .ortpunkt { background: #8a9aa8; box-shadow: none; }
   .linienwahl { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; margin: 10px 0 8px; }
-  .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie);
-    background: var(--bg); color: var(--text); cursor: pointer; }
-  .linienwahl button.an { background: var(--gruen); color: #fff; border-color: var(--gruen); }
+  .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie2);
+    background: var(--fl); color: var(--text); cursor: pointer; }
+  .linienwahl button.an { background: var(--bus); color: #fff; border-color: var(--bus); }
   /* Haltestellen eines Fahrtwegs als Linienband */
   details.lweg { border-bottom: 1px solid var(--linie); }
   details.lweg:last-of-type { border-bottom: 0; }
-  details.lweg summary { font-weight: 400; padding: 9px 0; }
-  details.lweg summary .mehr { color: var(--gruen); font-weight: 600; white-space: nowrap; }
+  details.lweg summary { font-weight: 400; padding: 10px 0; }
+  details.lweg summary .mehr { color: var(--ok); font-weight: 500; white-space: nowrap; }
   ol.lhalte { list-style: none; margin: 2px 0 10px; padding: 0; }
-  ol.lhalte li { position: relative; padding: 6px 0 6px 34px; cursor: pointer; font-weight: 600; }
-  ol.lhalte li::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 4px; background: var(--gruen); }
+  ol.lhalte li { position: relative; padding: 6px 0 6px 34px; cursor: pointer; font-weight: 500; }
+  ol.lhalte li::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 3px; background: var(--gruen); }
   ol.lhalte li:first-child::before { top: 50%; }
   ol.lhalte li:last-child::before { bottom: 50%; }
-  ol.lhalte li::after { content: ""; position: absolute; left: 6px; top: 50%; width: 10px; height: 10px; margin-top: -7.5px;
-    border-radius: 50%; border: 3px solid var(--gruen); background: var(--bg); }
+  ol.lhalte li::after { content: ""; position: absolute; left: 7px; top: 50%; width: 9px; height: 9px; margin-top: -7px;
+    border-radius: 50%; border: 2.5px solid var(--gruen); background: var(--fl); }
   ol.lhalte li.zw { font-weight: 400; color: var(--leise); }
-  ol.lhalte li.zw::after { left: 8px; width: 6px; height: 6px; margin-top: -5.5px; }
+  ol.lhalte li.zw::after { left: 9px; width: 5px; height: 5px; margin-top: -5px; }
   ol.lhalte li:hover, ol.lhalte li.fokus { background: var(--fl2); border-radius: 8px; }
-  .busmarke span { display: inline-block; background: var(--gruen); color: #fff; font-weight: 700; font-size: 12px;
+  .busmarke span { display: inline-block; background: var(--bus); color: #fff; font-weight: 700; font-size: 12px;
     line-height: 1; padding: 4px 6px; border-radius: 6px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
     white-space: nowrap; }
-  @media (prefers-color-scheme: dark) {
-    .kartenflaeche .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); }
-  }
   ul.woche > li > .tagzeile + .tagzeile { padding-top: 0; }
 </style>
 </head>
 <body>
 <header>
+  <div class="livezeile"><span class="livepunkt"></span>Live</div>
   <h1 id="titel">Live-Dienst</h1>
   <div class="sub" id="untertitel">wird geladen …</div>
 </header>
@@ -642,12 +662,17 @@ async function echtzeitRunde() {
 
 // ───────── Anzeige ─────────
 function fahrtName(f) { return f.x ? "Leerfahrt" : `Linie ${esc(f.l)}`; }
-function badge(f) { return f.x ? `<span class="badge leer">Leer</span>` : `<span class="badge">${esc(f.l)}</span>`; }
+/** Linie als Schild wie an der Haltestelle: Bus lila, Nachtlinie (N…) dunkelblau, Leerfahrt grau umrandet */
+function badge(f, gross) {
+  const g = gross ? " gross" : "";
+  if (f.x) return `<span class="badge leer${g}">Leer</span>`;
+  return `<span class="badge${/^N/i.test(f.l || "") ? " nacht" : ""}${g}">${esc(f.l)}</span>`;
+}
 
 function statusKarte(now) {
   const st = stand(now);
   const f = D.f;
-  let label = "", gross = "", text = "", extra = "";
+  let label = "", gross = "", text = "", extra = "", kopfExtra = "", linie = "";
   if (st.art === "vorher") {
     const tage = tageBisDienst();
     if (tage > 0 || D.b - now > 24 * 60) {
@@ -666,18 +691,26 @@ function statusKarte(now) {
   } else if (st.art === "fahrt") {
     const fa = f[st.i];
     const letzter = fa.h[fa.h.length - 1];
-    label = fa.x ? "Leerfahrt (ohne Fahrgäste)" : `Unterwegs · ${fahrtName(fa)}`;
-    gross = `→ ${esc(name(letzter[0]))}`;
+    const linienfahrten = f.filter(x => !x.x);
+    const nr = linienfahrten.indexOf(fa);
+    label = fa.x ? "Leerfahrt (ohne Fahrgäste)" : "Jetzt";
+    if (nr >= 0) kopfExtra = `<span class="klein">Fahrt ${nr + 1} von ${linienfahrten.length}</span>`;
+    linie = `<div class="linienzeile">${badge(fa, true)}<span class="ziel">→ ${esc(name(letzter[0]))}</span></div>`;
     const anRt = rtFuer(st.i, fa.h.length - 1);
-    text = `an ${uhr(letzter[1])} ${anRt ? rtText(anRt.sek, anRt.aus) : ""}`;
-    // zuletzt / nächster Halt
+    // nächster Halt groß, darunter Fortschritt der Fahrt
     const hl = fa.x ? null : halteVon(st.i);
     const k = hl ? hl.findIndex(x => ist(x) > now) : -1;
     if (k > 0) {
-      const nh = hl[k], vh = hl[k - 1];
-      extra = `<div class="klein">Zuletzt ${esc(vh.n)} (${uhr(vh.m)}) · nächster Halt <b>${esc(nh.n)}</b> ${uhr(nh.m)} ${rtText(nh.sek, nh.aus)}</div>`;
+      const nh = hl[k];
+      const inMin = Math.max(0, Math.ceil(ist(nh) - now));
+      extra = `<div class="naechster"><span class="klein">Nächster Halt · <span class="gruen">${inMin <= 0 ? "jetzt" : `in ${inMin} Min`}</span> ${rtText(nh.sek, nh.aus)}</span>
+        <span class="grosszeit">${uhr(nh.m)}</span></div><div class="haltname">${esc(nh.n)}</div>`;
       const anteil = Math.min(1, Math.max(0, (now - fa.h[0][1]) / Math.max(1, letzter[1] - fa.h[0][1])));
-      extra += `<div class="balken"><div style="width:${(anteil * 100).toFixed(0)}%"></div></div>`;
+      extra += `<div class="balken"><div style="width:${(anteil * 100).toFixed(0)}%"></div></div>
+        <div class="enden"><span>${esc(name(fa.h[0][0]))} ${uhr(fa.h[0][1])}</span><span>${esc(name(letzter[0]))} ${uhr(letzter[1])}</span></div>`;
+    } else {
+      gross = `an ${uhr(letzter[1])}`;
+      text = anRt ? rtText(anRt.sek, anRt.aus) : "";
     }
   } else if (st.art === "warten") {
     const vor = f[st.i], nf = f[st.n];
@@ -708,9 +741,9 @@ function statusKarte(now) {
     text = `seit ${uhr(D.e)}`;
   }
   return `<section class="karte status">
-    <div class="label">${label}</div>
-    <div class="gross">${gross}</div>
-    <div class="mittel">${text}</div>${extra}
+    <div class="kopfzeile"><span class="label">${label}</span>${kopfExtra}</div>${linie}
+    ${gross ? `<div class="gross">${gross}</div>` : ""}
+    ${text ? `<div class="mittel">${text}</div>` : ""}${extra}
   </section>`;
 }
 
@@ -1091,7 +1124,18 @@ function festStand() {
   return ` · Plan-Stand ${tag}.${m}. ${z.slice(0, 5)}`;
 }
 
+/** Überschrift: während des Dienstes „Claus ist im Dienst“ mit grünem Live-Punkt */
+function kopfSetzen() {
+  const kopf = document.querySelector("header");
+  if (!D || !Array.isArray(D.f) || !D.f.length) { kopf.classList.remove("imdienst"); return; }
+  const im = ["beginn", "fahrt", "warten", "schluss"].includes(stand(jetztMin()).art);
+  const nm = D.nm || "";
+  document.getElementById("titel").textContent = im ? (nm ? `${nm} ist im Dienst` : "Im Dienst") : (nm ? `${nm} – Live-Dienst` : "Live-Dienst");
+  kopf.classList.toggle("imdienst", im);
+}
+
 function zeichne() {
+  kopfSetzen();
   const tabs = tabsHtml();
   const ansichtJetzt = aktuelleAnsicht();
   if (ansichtJetzt === "linien") {
