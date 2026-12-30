@@ -105,8 +105,9 @@
   .kartenflaeche { height: 260px; border-radius: 14px; overflow: hidden; margin-top: 10px; background: var(--fl2); }
   .linienflaeche { height: 56vh; min-height: 300px; }
   .ortzeile { display: flex; align-items: center; gap: 8px; font-weight: 500; }
-  .ortpunkt { width: 12px; height: 12px; border-radius: 50%; background: #1565C0; box-shadow: 0 0 0 3px rgba(21,101,192,.25); flex: none; }
-  .ortzeile.alt .ortpunkt { background: #8a9aa8; box-shadow: none; }
+  .ortbus { width: 26px; height: 26px; border-radius: 50%; background: #1565C0; color: #fff; display: flex; align-items: center;
+    justify-content: center; box-shadow: 0 0 0 3px rgba(21,101,192,.22); flex: none; }
+  .ortzeile.alt .ortbus { background: #8a9aa8; box-shadow: none; }
   .linienwahl { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; margin: 10px 0 8px; }
   .linienwahl button { font: inherit; font-weight: 700; min-height: 44px; border-radius: 10px; border: 1px solid var(--linie2);
     background: var(--fl); color: var(--text); cursor: pointer; }
@@ -126,9 +127,17 @@
   ol.lhalte li.zw { font-weight: 400; color: var(--leise); }
   ol.lhalte li.zw::after { left: 9px; width: 5px; height: 5px; margin-top: -5px; }
   ol.lhalte li:hover, ol.lhalte li.fokus { background: var(--fl2); border-radius: 8px; }
-  .busmarke span { display: inline-block; background: var(--bus); color: #fff; font-weight: 700; font-size: 12px;
-    line-height: 1; padding: 4px 6px; border-radius: 6px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
-    white-space: nowrap; }
+  /* Bus auf der Karte: lila = Position laut Fahrplan, blau = echter Standort vom Handy (grau, wenn älter als 3 Min) */
+  .busmarke span { display: inline-flex; align-items: center; gap: 4px; transform: translate(-50%, -50%);
+    background: var(--bus); color: #fff; font-weight: 700; font-size: 12px; line-height: 1; padding: 4px 7px;
+    border-radius: 8px; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); white-space: nowrap; }
+  .busmarke svg { display: block; flex: none; }
+  .busmarke.echt span { background: #1565C0; border-radius: 999px; padding: 6px 9px; font-size: 13px;
+    animation: ortpuls 2s ease-out infinite; }
+  .busmarke.echt.alt span { background: #8a9aa8; animation: none; }
+  @keyframes ortpuls { 0% { box-shadow: 0 1px 4px rgba(0,0,0,.45), 0 0 0 0 rgba(21,101,192,.55); }
+    100% { box-shadow: 0 1px 4px rgba(0,0,0,.45), 0 0 0 14px rgba(21,101,192,0); } }
+  @media (prefers-reduced-motion: reduce) { .busmarke.echt span { animation: none; } }
   ul.woche > li > .tagzeile + .tagzeile { padding-top: 0; }
 </style>
 </head>
@@ -447,6 +456,13 @@ let ORT = null;     // echter Standort, vom Fahrer in der App geteilt: { lat, lo
 // 250 Nachrichten am Tag). Die Seite hört auf allen dreien und nimmt die neueste Position.
 /** gilt 30 Minuten; danach blendet die Seite ihn aus */
 function ortFrisch() { return !!ORT && Date.now() - ORT.zeit < 30 * 60000; }
+/** höchstens 3 Minuten alt: dann ersetzt der echte Standort das Bus-Schild laut Fahrplan */
+function ortAktuell() { return ortFrisch() && Date.now() - ORT.zeit <= 3 * 60000; }
+/** Bus-Symbol (wie in der App) */
+const BUS_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10a3 3 0 0 1 3 3v12H4V6a3 3 0 0 1 3-3z"/><path d="M4 11h16"/><path d="M8 21v-3M16 21v-3"/></svg>`;
+function busSymbol(klasse, text) {
+  return L.divIcon({ className: "busmarke " + klasse, html: `<span>${BUS_SVG}${text ? esc(text) : ""}</span>`, iconSize: null, iconAnchor: [0, 0] });
+}
 function ortAlterText() {
   const s = Math.max(0, Math.round((Date.now() - ORT.zeit) / 1000));
   return s < 90 ? `vor ${s} s` : `vor ${Math.round(s / 60)} Min`;
@@ -454,7 +470,7 @@ function ortAlterText() {
 function ortZeile() {
   if (!ortFrisch()) return "";
   const alt = Date.now() - ORT.zeit > 3 * 60000;
-  return `<section class="karte"><div class="ortzeile ${alt ? "alt" : ""}"><span class="ortpunkt"></span>
+  return `<section class="karte"><div class="ortzeile ${alt ? "alt" : ""}"><span class="ortbus">${BUS_SVG}</span>
     ${alt ? `Echter Standort zuletzt ${ortAlterText()}` : `Echter Standort wird geteilt · ${ortAlterText()}`}</div></section>`;
 }
 /** Kanal bei ntfy.sh wie in der App: „wk-“ + 24 Hex-Zeichen aus SHA-256("wagenkarten-standort:" + Schlüssel) */
@@ -546,7 +562,7 @@ function karteHtml(st) {
   const fi = kartenFahrt(st);
   if ((fi == null || !D.f[fi]) && ortFrisch()) {
     return `<section class="karte"><div class="label">Echter Standort</div><div id="kartenPlatz"></div>
-      <div class="klein" style="margin-top:6px">Blauer Punkt = echter Standort, ${ortAlterText()} gesendet.</div></section>`;
+      <div class="klein" style="margin-top:6px">${ortAktuell() ? "Blauer Bus = echter Standort" : "Grauer Bus = letzter echter Standort"}, ${ortAlterText()} gesendet.</div></section>`;
   }
   if (fi == null || !D.f[fi]) return "";
   const r = rt[fi];
@@ -557,7 +573,8 @@ function karteHtml(st) {
   const titel = st.art === "fahrt" ? "Linienweg jetzt"
     : st.art === "warten" ? `Nächste Fahrt · ${wann}` : `Erste Fahrt · ${wann}`;
   const kopf = `<div class="label">${titel} · ${fahrtName(f)} → ${esc(name(f.h[f.h.length - 1][0]))}</div>`;
-  const ortHinweis = ortFrisch() ? ` Blauer Punkt = echter Standort, ${ortAlterText()} gesendet.` : "";
+  const ortHinweis = !ortFrisch() ? "" : ortAktuell() ? ` Blauer Bus = echter Standort, ${ortAlterText()} gesendet.`
+    : ` Grauer Bus = letzter echter Standort, ${ortAlterText()} gesendet.`;
   if (!r || !r.weg || r.weg.length < 2) {
     const text = !r ? (rtFehler ? "Der Linienweg ist gerade nicht abrufbar." : "Linienweg wird geladen …")
       : "Für diese Fahrt liefert der VBB keinen Linienweg.";
@@ -566,7 +583,8 @@ function karteHtml(st) {
     }
     return `<section class="karte">${kopf}<div class="klein" style="margin-top:6px">${text}</div></section>`;
   }
-  const hinweis = (imDienst ? "Bus-Schild = Position laut Fahrplan und Echtzeit."
+  // solange der echte Standort aktuell ist, zeigt die Karte nur ihn (kein zweiter Bus laut Fahrplan)
+  const hinweis = (imDienst ? (ortAktuell() ? "" : "Lila Bus = Position laut Fahrplan und Echtzeit.")
     : "Die Fahrplan-Position des Busses erscheint, sobald der Dienst läuft.") + ortHinweis;
   return `<section class="karte">${kopf}<div id="kartenPlatz"></div>
     <div class="klein" style="margin-top:6px">${hinweis}${st.art === "fahrt" && rt[fi + 1] && rt[fi + 1].weg ? " Gestrichelt: die Fahrt danach." : ""}</div></section>`;
@@ -596,9 +614,10 @@ async function karteZeichnen(st, now) {
   const gruen = getComputedStyle(document.documentElement).getPropertyValue("--gruen").trim() || "#00843D";
   KARTE.ebene.clearLayers();
   if (ort) {
-    // echter Standort: blauer Punkt mit Genauigkeitskreis
-    if (ort.genau && ort.genau < 300) L.circle([ort.lat, ort.lon], { radius: ort.genau, color: "#1a73e8", weight: 1, fillOpacity: .12, interactive: false }).addTo(KARTE.ebene);
-    L.circleMarker([ort.lat, ort.lon], { radius: 8, color: "#fff", weight: 3, fillColor: Date.now() - ort.zeit > 180000 ? "#8a9aa8" : "#1a73e8", fillOpacity: 1 })
+    // echter Standort: blauer Bus (mit Linie, wenn gerade eine Fahrt läuft) und Genauigkeitskreis
+    if (ort.genau && ort.genau < 300) L.circle([ort.lat, ort.lon], { radius: ort.genau, color: "#1565C0", weight: 1, fillOpacity: .12, interactive: false }).addTo(KARTE.ebene);
+    const linie = st.art === "fahrt" && D.f[st.i] && !D.f[st.i].x ? D.f[st.i].l : "";
+    L.marker([ort.lat, ort.lon], { icon: busSymbol(ortAktuell() ? "echt" : "echt alt", linie), zIndexOffset: 2000 })
       .bindTooltip(`Echter Standort · ${ortAlterText()}`).addTo(KARTE.ebene);
   }
   if (!mitWeg) {
@@ -614,10 +633,9 @@ async function karteZeichnen(st, now) {
     L.circleMarker([h.lat, h.lon], { radius: h.hi != null ? 6 : 4, color: gruen, weight: 2, fillColor: "#fff", fillOpacity: 1 })
       .bindTooltip(`${uhr(h.m)} ${esc(h.n)}`).addTo(KARTE.ebene);
   });
-  const pos = busPosition(fi, st, now);
+  const pos = ortAktuell() ? null : busPosition(fi, st, now);
   if (pos) {
-    L.marker(pos, { icon: L.divIcon({ className: "busmarke", html: `<span>🚌 ${esc(D.f[fi].l)}</span>`, iconSize: null, iconAnchor: [26, 12] }), zIndexOffset: 1000 })
-      .addTo(KARTE.ebene);
+    L.marker(pos, { icon: busSymbol("", D.f[fi].l), zIndexOffset: 1000 }).bindTooltip("Position laut Fahrplan").addTo(KARTE.ebene);
   }
   // Ausschnitt nur bei neuer Fahrt (oder wenn der echte Standort dazukommt) neu setzen
   const schluessel = D.d + "|" + D.nr + "|" + fi + (ort ? "|ort" : "");
@@ -1169,7 +1187,7 @@ function zeichne() {
   const stJetzt = stand(now);
   document.getElementById("inhalt").innerHTML = tabs +
     statusKarte(now) + ortZeile() + tageKarte() + karteHtml(stJetzt) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
-    `<footer>Zeiten laut Wagenkarte (Soll)${ortFrisch() ? ", blauer Punkt = vom Fahrer geteilter Standort" : ", keine GPS-Ortung"}. Zwischenhalte, Linienweg und Echtzeit vom VBB, ohne Gewähr. Karte © OpenStreetMap${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
+    `<footer>Zeiten laut Wagenkarte (Soll)${ortFrisch() ? ", blauer Bus = vom Fahrer geteilter Standort" : ", keine GPS-Ortung"}. Zwischenhalte, Linienweg und Echtzeit vom VBB, ohne Gewähr. Karte © OpenStreetMap${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
   if (offen) document.querySelector("details").open = true;
   verbindeTabs();
   karteZeichnen(stJetzt, now);
