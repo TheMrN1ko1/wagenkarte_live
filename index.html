@@ -76,6 +76,11 @@
   button.mehr { margin-top: 6px; font: inherit; font-size: 15px; font-weight: 500; color: var(--ok);
     background: none; border: 0; padding: 8px 0; min-height: 44px; cursor: pointer; }
   .jetzt { color: var(--ok); font-weight: 700; }
+  button.haltwahl { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; margin-top: 6px;
+    font: inherit; font-size: 15px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--linie);
+    background: var(--fl2); color: var(--text); cursor: pointer; }
+  .weitere { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .weitere span.w { font-size: 14px; padding: 3px 8px; border-radius: 8px; background: var(--fl2); white-space: nowrap; }
   input[type=search] { width: 100%; font: inherit; padding: 11px 14px; border-radius: 12px;
     border: 1px solid var(--linie2); background: var(--bg); color: var(--text); }
   details summary { cursor: pointer; font-weight: 500; padding: 4px 0; }
@@ -161,6 +166,7 @@ let Y, M, T;             // Datum des Dienstes
 let rt = {};             // Echtzeit je Fahrt-Index
 let FEST = null;         // fester Link: { id, key, plan, geladen }
 let suche = "";
+let MITFAHR = speicherLesenFrueh("wk-mitfahren") || "";   // Haltestelle, an der Freunde zusteigen wollen (Name)
 let mehr = false;        // „Nächste Halte“ ausgeklappt
 let ansicht = "jetzt";   // fester Link: „jetzt“ oder „woche“
 try { if (localStorage.getItem("ansicht") === "woche") ansicht = "woche"; } catch (e) {}
@@ -172,6 +178,7 @@ const LWEG_OFFEN = new Set(); // aufgeklappte Fahrtwege („Linie|Nr“), bleibe
 let linienFokus = null;   // in der Liste angetippte Haltestelle {linie, w, k, nr}
 let rtFehler = "";
 
+function speicherLesenFrueh(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const teile = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
@@ -664,6 +671,9 @@ async function echtzeitRunde() {
     const beginn = D.f[i].h[0][1];
     if (!D.f[i].x && beginn >= now - 1 && beginn - now < 60) { ziele.add(i); break; }
   }
+  // Freunde an ihrer Haltestelle: Fahrt mit der nächsten Abfahrt dort (bis 90 Min vorher)
+  const mf = mitfahrNaechste(now);
+  if (mf && !ziele.has(mf.fi) && mf.f.h[0][1] - now < 90 && mf.f.h[0][1] - now > -240) ziele.add(mf.fi);
   for (const i of ziele) await ladeEchtzeit(i);
   zeichne();
   // Zwischenhalte der weiteren Fahrten (nächste 4 Stunden) nach und nach holen, höchstens 3 pro Minute
@@ -772,11 +782,12 @@ function halteVon(fi) {
   let liste;
   if (r && r.folge && r.folge.length >= 2) {
     const fr = frisch(r);
-    liste = r.folge.map(s => ({ n: s.n, m: s.m, sek: fr ? s.sek : null, aus: fr && s.aus, wk: s.hi != null }));
+    // k = Schlüssel der Haltestelle: Name aus der Wagenkarte, wenn der VBB-Halt einem Wagenkarten-Halt entspricht
+    liste = r.folge.map(s => ({ n: s.n, k: s.hi != null ? name(f.h[s.hi][0]) : s.n, m: s.m, sek: fr ? s.sek : null, aus: fr && s.aus, wk: s.hi != null }));
   } else {
     liste = f.h.map(([si, m], hi) => {
       const x = rtFuer(fi, hi);
-      return { n: name(si), m, sek: x ? x.sek ?? null : null, aus: !!(x && x.aus), wk: true };
+      return { n: name(si), k: name(si), m, sek: x ? x.sek ?? null : null, aus: !!(x && x.aus), wk: true };
     });
   }
   const ziel = liste[liste.length - 1].n;
@@ -810,20 +821,85 @@ function naechsteHalte(now) {
   return `<section class="karte"><div class="label">Nächste Halte</div><ul class="halte">${zeilen}</ul>${knopf}</section>`;
 }
 
-function suchKarte(now) {
+/** Abfahrten des Busses an einer Haltestelle (Ankunft an der Endhaltestelle zählt nicht; an/ab direkt hintereinander = einmal) */
+function abfahrtenAn(n) {
+  const aus = [];
+  D.f.forEach((f, fi) => {
+    if (f.x) return;
+    const liste = halteVon(fi);
+    liste.forEach((x, k) => {
+      if (x.ende || x.k !== n) return;
+      if (k > 0 && liste[k - 1].k === n && aus.length && aus[aus.length - 1].fi === fi) aus[aus.length - 1] = x;
+      else aus.push(x);
+    });
+  });
+  return aus;
+}
+/** Haltestellen, an denen man noch zusteigen kann, je Schlüssel die nächste Abfahrt; Anzeige mit VBB-Namen, wenn bekannt */
+function zustiege(now) {
+  const m = new Map();
+  for (const x of alleHalte()) if (!x.ende && ist(x) >= now - 0.5 && !m.has(x.k)) m.set(x.k, x);
+  return [...m.values()].map(x => ({ ...x, n: anzeigeName(x.k) }));
+}
+/** schönster bekannter Name zu einem Schlüssel (VBB-Name eines zugeordneten Halts, sonst Wagenkarte) */
+function anzeigeName(k) {
+  for (const [fi, r] of Object.entries(rt)) {
+    const f = D.f[fi];
+    if (f) for (const s of (r.folge || [])) if (s.hi != null && s.n && f.h[s.hi] && name(f.h[s.hi][0]) === k) return s.n;
+  }
+  return k;
+}
+/** nächste Abfahrt an der gewählten Mitfahr-Haltestelle (für die Echtzeit) */
+function mitfahrNaechste(now) {
+  if (!MITFAHR || !D) return null;
+  return abfahrtenAn(MITFAHR).find(x => ist(x) >= now - 0.5) || null;
+}
+function inText(min) {
+  if (min <= 0) return "jetzt hier";
+  if (min < 60) return `in ${min} Min`;
+  return `in ${Math.floor(min / 60)} Std. ${min % 60} Min`;
+}
+
+/** „Mitfahren“: Freunde wählen ihre Haltestelle und sehen, wann der Bus dort ist (Wunsch des Fahrers) */
+function mitfahrKarte(now) {
+  const wer = esc(D.nm || "der Fahrer");
+  if (MITFAHR) {
+    const alle = abfahrtenAn(MITFAHR);
+    const kommend = alle.filter(x => ist(x) >= now - 0.5);
+    let inhalt;
+    if (!kommend.length) {
+      inhalt = `<div class="mittel">In diesem Dienst kommt der Bus hier nicht mehr vorbei.</div>` +
+        (alle.length ? `<div class="klein">Zuletzt um ${uhr(alle[alle.length - 1].m)} Uhr.</div>` : `<div class="klein">Die Haltestelle liegt nicht auf den Fahrten dieses Dienstes.</div>`);
+    } else {
+      const x = kommend[0];
+      const halte = halteVon(x.fi), ende = halte[halte.length - 1];
+      const bis = Math.round(ist(x) - now);
+      const hinweise = [];
+      const wechsel = (D.u || []).find((u, k) => k > 0 && u[1] > x.m);
+      if (x.fi === D.f.length - 1) hinweise.push("letzte Fahrt des Dienstes");
+      else if (wechsel) hinweise.push(`${wer} wechselt um ${uhr(wechsel[1])} Uhr an ${esc(name(wechsel[0]))} den Bus`);
+      const weiter = kommend.slice(1, 7).map(w => `<span class="w">${uhr(w.m)} ${badge(w.f)}</span>`).join("");
+      inhalt = `<div class="naechster"><div><div class="grosszeit">${uhr(x.m)}</div><div class="klein">${inText(bis)}</div></div><div>${haltRt(x)}</div></div>
+        <div class="mittel" style="margin-top:10px">${badge(x.f)} Richtung ${esc(x.ziel)}</div>
+        <div class="klein">an ${esc(ende.n)} um ${uhr(ende.m)} Uhr${hinweise.length ? " · " + hinweise.join(" · ") : ""}</div>` +
+        (weiter ? `<div class="klein" style="margin-top:10px">Danach hier:</div><div class="weitere">${weiter}</div>` : "");
+    }
+    return `<section class="karte"><div class="label">Mitfahren ab ${esc(anzeigeName(MITFAHR))}</div>${inhalt}
+      <button class="mehr" id="mitfahrAendern">Andere Haltestelle wählen</button></section>`;
+  }
+  const s = suche.trim();
   let ergebnis = "";
-  const s = suche.trim().toLowerCase();
   if (s) {
     const q = sucheNorm(s);
-    const treffer = alleHalte().filter(x => !x.ende && sucheNorm(x.n).includes(q));
-    ergebnis = treffer.length ? `<ul class="halte">${treffer.map(x =>
-      haltZeile({ ...x, wk: true }, ist(x) < now ? "vorbei" : "", ` <span class="klein">→ ${esc(x.ziel)}</span>`)).join("")}</ul>`
-      : `<div class="klein">Keine Abfahrt an dieser Haltestelle gefunden.</div>`;
-    // Fahrten der nächsten Stunden, deren Zwischenhalte noch fehlen
+    const treffer = zustiege(now).filter(x => sucheNorm(x.n).includes(q) || sucheNorm(x.k).includes(q)).sort((a, b) => a.n.localeCompare(b.n, "de"));
+    ergebnis = treffer.length ? treffer.slice(0, 12).map(x =>
+      `<button class="haltwahl" data-halt="${esc(x.k)}"><span>${esc(x.n)}</span><span class="klein">${uhr(x.m)} ${badge(x.f)}</span></button>`).join("")
+      : `<div class="klein" style="margin-top:6px">In diesem Dienst kommt der Bus an keiner passenden Haltestelle mehr vorbei.</div>`;
     const fehlt = D.f.some((f, fi) => !f.x && !(rt[fi] && rt[fi].folge) && f.h[f.h.length - 1][1] >= now);
     if (fehlt) ergebnis += `<div class="klein" style="margin-top:6px">Haltestellen zwischen den Zeitpunkten der Wagenkarte kommen mit Internet für die Fahrten der nächsten Stunden nach und nach dazu.</div>`;
   }
-  return `<section class="karte"><div class="label">Wann kommt der Bus an meiner Haltestelle?</div>
+  return `<section class="karte"><div class="label">Mitfahren</div>
+    <div class="klein" style="margin-bottom:8px">Wähle deine Haltestelle – dann siehst du, wann ${wer} dort ist.</div>
     <input type="search" id="suche" placeholder="Haltestelle, z. B. Griebnitzsee" value="${esc(suche)}" autocomplete="off">
     <div id="suchergebnis">${ergebnis}</div></section>`;
 }
@@ -1189,15 +1265,28 @@ function zeichne() {
   const offen = document.querySelector("details")?.open;
   const stJetzt = stand(now);
   document.getElementById("inhalt").innerHTML = tabs +
-    statusKarte(now) + ortZeile() + tageKarte() + karteHtml(stJetzt) + naechsteHalte(now) + suchKarte(now) + dienstKarte(now) +
+    statusKarte(now) + ortZeile() + tageKarte() + karteHtml(stJetzt) + mitfahrKarte(now) + naechsteHalte(now) + dienstKarte(now) +
     `<footer>Zeiten laut Wagenkarte (Soll)${ortFrisch() ? ", blauer Bus = vom Fahrer geteilter Standort" : ", keine GPS-Ortung"}. Zwischenhalte, Linienweg und Echtzeit vom VBB, ohne Gewähr. Karte © OpenStreetMap${rtFehler ? ` – <span class="fehler">${esc(rtFehler)}</span>` : ""}.<br>Stand ${uhr(now)} Uhr${festStand()}</footer>`;
   if (offen) document.querySelector("details").open = true;
   verbindeTabs();
   karteZeichnen(stJetzt, now);
   document.getElementById("mehr")?.addEventListener("click", () => { mehr = !mehr; zeichne(); });
   const feld = document.getElementById("suche");
-  feld.addEventListener("input", e => { suche = e.target.value; zeichne(); });
-  if (aktiv) { feld.focus(); try { feld.setSelectionRange(pos, pos); } catch (e) {} }
+  if (feld) {
+    feld.addEventListener("input", e => { suche = e.target.value; zeichne(); });
+    if (aktiv) { feld.focus(); try { feld.setSelectionRange(pos, pos); } catch (e) {} }
+  }
+  document.querySelectorAll("button.haltwahl").forEach(b => b.addEventListener("click", () => {
+    MITFAHR = b.dataset.halt; suche = "";
+    speicherSchreiben("wk-mitfahren", MITFAHR);
+    zeichne();
+    echtzeitRunde();
+  }));
+  document.getElementById("mitfahrAendern")?.addEventListener("click", () => {
+    MITFAHR = ""; speicherSchreiben("wk-mitfahren", "");
+    zeichne();
+    setTimeout(() => document.getElementById("suche")?.focus(), 0);
+  });
 }
 
 // ───────── Fester Link (#2.<id>.<schlüssel>) ─────────
