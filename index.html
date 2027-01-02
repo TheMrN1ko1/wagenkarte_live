@@ -76,6 +76,21 @@
   button.mehr { margin-top: 6px; font: inherit; font-size: 15px; font-weight: 500; color: var(--ok);
     background: none; border: 0; padding: 8px 0; min-height: 44px; cursor: pointer; }
   .jetzt { color: var(--ok); font-weight: 700; }
+  .kacheln { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
+  .kachel { background: var(--fl); border: 1px solid var(--linie); border-radius: 16px; padding: 12px 14px; }
+  .kachel b { display: block; font-size: 24px; line-height: 1.2; }
+  .kachel span { font-size: 13px; color: var(--leise); }
+  .lbalken { display: grid; grid-template-columns: 52px 1fr 44px; align-items: center; gap: 10px; margin: 7px 0; }
+  .lbalken .spur { height: 10px; border-radius: 5px; background: var(--fl2); overflow: hidden; }
+  .lbalken .spur i { display: block; height: 100%; border-radius: 5px; background: var(--gruen); }
+  .lbalken b { font-size: 14px; text-align: right; }
+  .monate { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; align-items: end; height: 96px; margin-top: 8px; }
+  .monate div { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; font-size: 11px; color: var(--leise); }
+  .monate i { display: block; width: 100%; border-radius: 3px; background: var(--gruen); min-height: 2px; }
+  .monate i.leer { background: var(--fl2); }
+  .jahrwahl { display: flex; gap: 8px; margin: 0 0 12px; }
+  .jahrwahl button { font: inherit; font-weight: 500; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--linie2); background: var(--fl); color: var(--text); cursor: pointer; }
+  .jahrwahl button.an { background: var(--gruen); color: var(--auf-gruen); border-color: var(--gruen); }
   button.haltwahl { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; margin-top: 6px;
     font: inherit; font-size: 15px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--linie);
     background: var(--fl2); color: var(--text); cursor: pointer; }
@@ -168,8 +183,9 @@ let FEST = null;         // fester Link: { id, key, plan, geladen }
 let suche = "";
 let MITFAHR = speicherLesenFrueh("wk-mitfahren") || "";   // Haltestelle, an der Freunde zusteigen wollen (Name)
 let mehr = false;        // „Nächste Halte“ ausgeklappt
-let ansicht = "jetzt";   // fester Link: „jetzt“ oder „woche“
-try { if (localStorage.getItem("ansicht") === "woche") ansicht = "woche"; } catch (e) {}
+let ansicht = "jetzt";   // fester Link: „jetzt“, „woche“, „jahr“ (oder „linien“)
+try { const a = localStorage.getItem("ansicht"); if (a === "woche" || a === "jahr") ansicht = a; } catch (e) {}
+let jahrWahl = null;     // Reiter „Jahr“: gewähltes Jahr (null = das erste, also das laufende)
 let offenerTag = null;   // Wochenansicht: aufgeklappter Dienst (Datum)
 let LINIEN = null;       // Linienkarte aus linien.json (von der App veröffentlicht, ohne Dienstdaten)
 let linienAuswahl = null; // null = alle Linien
@@ -952,8 +968,11 @@ function tageKarte() {
 }
 // ───────── Wochenansicht (fester Link) ─────────
 /** Ansicht, die gerade gezeigt wird (gemerkte Wahl, sofern sie hier möglich ist) */
+/** Jahresauswertungen aus dem festen Link (von der App täglich neu gerechnet, verschlüsselt im Plan unter „j“) */
+function jahre() { return (FEST && FEST.plan && Array.isArray(FEST.plan.j)) ? FEST.plan.j : []; }
 function aktuelleAnsicht() {
   if (ansicht === "linien" && LINIEN) return "linien";
+  if (ansicht === "jahr" && jahre().length) return "jahr";
   if (ansicht === "woche" && FEST && FEST.plan) return "woche";
   if (D || FEST) return "jetzt";
   return LINIEN ? "linien" : "jetzt";
@@ -962,6 +981,7 @@ function tabsHtml() {
   const reiter = [];
   if (D || FEST) reiter.push(["jetzt", "Jetzt"]);
   if (FEST && FEST.plan) reiter.push(["woche", "Wochen"]);
+  if (jahre().length) reiter.push(["jahr", "Jahr"]);
   if (LINIEN) reiter.push(["linien", "Linien"]);
   if (reiter.length < 2) return "";
   const a = aktuelleAnsicht();
@@ -1080,6 +1100,88 @@ function verbindeTabs() {
     offenerTag = offenerTag === k.dataset.tag ? null : k.dataset.tag;
     zeichne();
   }));
+}
+
+// ───────── Jahr (Auswertung des laufenden und des vorigen Jahres) ─────────
+function datumKurz(iso) {
+  const [y, m, t] = iso.split("-").map(Number);
+  return `${WT[new Date(y, m - 1, t).getDay()]} ${String(t).padStart(2, "0")}.${String(m).padStart(2, "0")}.`;
+}
+function jahrKarten() {
+  const liste = jahre();
+  const r = liste.find(x => x.j === jahrWahl) || liste[0];
+  const wahl = liste.length > 1
+    ? `<div class="jahrwahl">${liste.map(x => `<button data-jahr="${x.j}" class="${x === r ? "an" : ""}">${x.j}${x.bis ? " bis heute" : ""}</button>`).join("")}</div>` : "";
+  const std = m => `${Math.round((m || 0) / 60)} Std.`;
+  const wer = esc((FEST.plan && FEST.plan.nm) || "");
+  const kopf = `<section class="karte status"><div class="label">Jahr ${r.j}</div>
+    <div class="gross">${r.bis ? `${r.j} bis heute` : `Das Jahr ${r.j}`}</div>
+    <div class="mittel">${wer ? wer + " im Fahrdienst" : "Im Fahrdienst"}${r.bis ? ` · Stand ${datumKurz(r.bis)}` : ""}</div></section>`;
+  if (!r.d) return wahl + kopf + `<section class="karte"><div class="mittel">${r.bis ? "Bisher noch kein Dienst in diesem Jahr." : "Keine Dienste."}</div></section>`;
+  const kacheln = [
+    [r.d, "Dienste"],
+    [std(r.h), r.hb ? "bezahlte Zeit" : "Dienstzeit"],
+    [r.f ? r.f.toLocaleString("de-DE") : "–", "Fahrten mit Fahrgästen"],
+    [r.km != null ? "ca. " + r.km.toLocaleString("de-DE") : "–", "Kilometer"],
+    [std(r.n), "nachts (21–6 Uhr)"],
+    [std(r.we), "am Wochenende"],
+  ].map(([w, t]) => `<div class="kachel"><b>${w}</b><span>${t}</span></div>`).join("");
+  const max = Math.max(1, ...(r.l || []).map(x => x[1]));
+  const linien = (r.l || []).length ? `<section class="karte"><div class="label">Meistgefahrene Linien</div>${r.l.slice(0, 8).map(([l, n]) =>
+    `<div class="lbalken">${badge({ l, x: false })}<div class="spur"><i style="width:${Math.max(2, Math.round(100 * n / max))}%"></i></div><b>${n}×</b></div>`).join("")}
+    ${r.ln > 8 ? `<div class="klein">und ${r.ln - 8} weitere Linien</div>` : ""}</section>` : "";
+  const mmax = Math.max(1, ...(r.m || []));
+  const monate = `<section class="karte"><div class="label">Dienste je Monat</div><div class="monate">${(r.m || []).map((n, i) =>
+    `<div>${n ? `<span>${n}</span>` : ""}<i class="${n ? "" : "leer"}" style="height:${n ? Math.max(4, Math.round(60 * n / mmax)) : 2}px"></i><span>${"JFMAMJJASOND"[i]}</span></div>`).join("")}</div></section>`;
+  const rek = [];
+  if (r.fb) rek.push(`Frühester Dienstbeginn: <b>${esc(r.fb[1])} Uhr</b> (${datumKurz(r.fb[0])})`);
+  if (r.se) {
+    const [d, u, nacht] = r.se;
+    const folge = new Date(d + "T12:00:00"); folge.setDate(folge.getDate() + 1);
+    const f2 = `${folge.getFullYear()}-${String(folge.getMonth() + 1).padStart(2, "0")}-${String(folge.getDate()).padStart(2, "0")}`;
+    rek.push(`Spätester Feierabend: <b>${esc(u)} Uhr</b> (${nacht ? `Nacht ${datumKurz(d)} auf ${datumKurz(f2)}` : datumKurz(d)})`);
+  }
+  if (r.ld) rek.push(`Längster Dienst: <b>${Math.floor(r.ld[1] / 60)}:${String(r.ld[1] % 60).padStart(2, "0")} h</b> (${datumKurz(r.ld[0])})`);
+  if (r.ft) rek.push(`An Feiertagen: <b>${std(r.ft)}</b>`);
+  if (r.b && !(r.bu || []).length) rek.push(`${r.b} verschiedene Busse – am häufigsten ${(r.bh || []).map(([nr, n]) => `<b>${esc(nr)}</b> (${n}×)`).join(", ")}`);
+  const minT = s => s < 60 ? "< 1 Min" : `${Math.round(s / 60)} Min`;
+  let puenkt = "";
+  const p = r.p;
+  if (p && p.n) {
+    const anteil = Math.round(100 * (p.n - p.v) / p.n);
+    const namen = ["bis 2 Min (pünktlich)", "3–5 Min", "6–10 Min", "11–20 Min", "über 20 Min"];
+    const farben = ["var(--gruen)", "#E0A55A", "#EF6C00", "#D84315", "#B71C1C"];
+    const smax = Math.max(1, ...(p.st || []));
+    const stufen = (p.st || []).map((n, i) => `<div class="lbalken" style="grid-template-columns:128px 1fr 34px"><span class="klein" style="color:var(--text)">${namen[i]}</span>
+      <div class="spur"><i style="width:${n ? Math.max(2, Math.round(100 * n / smax)) : 0}%;background:${farben[i]}"></i></div><b>${n}</b></div>`).join("");
+    const g = p.g ? `<div class="klein" style="color:var(--text);margin-top:6px">Größte Verspätung: <b>${minT(p.g[2])}</b> mit der Linie ${esc(p.g[1])} am ${datumKurz(p.g[0])} (${esc(p.g[4])} → ${esc(p.g[5])})</div>` : "";
+    const lin = (p.l || []).length ? `<div class="label" style="margin-top:10px">Je Linie</div>` + p.l.map(([l, n, v, sek]) =>
+      `<div class="lbalken" style="grid-template-columns:52px 1fr auto">${badge({ l, x: false })}<span class="klein" style="color:var(--text)">${v} von ${n} verspätet</span><span class="klein">Ø ${minT(sek)}</span></div>`).join("") : "";
+    const tz = (p.tz || []).length > 1 ? `<div class="label" style="margin-top:10px">Nach Tageszeit</div>` + p.tz.map(([n, f, v]) => `<div class="klein" style="color:var(--text);margin:3px 0">${esc(n)}: ${v} von ${f} verspätet</div>`).join("") : "";
+    puenkt = `<section class="karte"><div class="label">Pünktlichkeit</div><div class="gross">${anteil} %</div>
+      <div class="mittel">pünktlich am Ziel · ${p.v} von ${p.n} ${p.n === 1 ? "Fahrt" : "Fahrten"} verspätet · Ø ${minT(p.s)}${p.a ? ` · ${p.a} ausgefallen` : ""}</div>
+      <div style="margin-top:8px">${stufen}</div>${g}${p.auf ? `<div class="klein" style="margin-top:4px">Unterwegs aufgeholt (mind. 2 Min): ${p.auf} ${p.auf === 1 ? "Fahrt" : "Fahrten"}</div>` : ""}${lin}${tz}
+      <div class="klein" style="margin-top:8px">Verspätung am Ziel laut VBB-Echtzeit, ab 3 Min zählt eine Fahrt als verspätet.</div></section>`;
+  }
+  const busse = (r.bu || []).length ? `<section class="karte"><div class="label">Busse</div>${r.bu.map(([nr, t, f, v, sek]) =>
+    `<div class="lbalken" style="grid-template-columns:60px 1fr auto"><b style="text-align:left">${esc(nr)}</b><span class="klein" style="color:var(--text)">${t} ${t === 1 ? "Tag" : "Tage"}${f ? ` · ${f} ${f === 1 ? "Fahrt" : "Fahrten"}` : ""}</span><span class="klein">${sek >= 0 ? `Ø ${minT(sek)}` : ""}</span></div>`).join("")}</section>` : "";
+  let arten = "";
+  if (r.da && (r.da[0] + r.da[1] + r.da[2])) {
+    const wt = r.wt || [];
+    const wmax = Math.max(1, ...wt);
+    arten = `<section class="karte"><div class="label">Dienstarten</div><div class="mittel">Früh ${r.da[0]} · Spät ${r.da[1]} · Nacht ${r.da[2]}</div>
+      <div class="monate" style="grid-template-columns:repeat(7,1fr);height:76px">${wt.map((n, i) =>
+        `<div>${n ? `<span>${n}</span>` : ""}<i class="${n ? "" : "leer"}" style="height:${n ? Math.max(4, Math.round(44 * n / wmax)) : 2}px"></i><span>${["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][i]}</span></div>`).join("")}</div></section>`;
+  }
+  const rekorde = rek.length ? `<section class="karte"><div class="label">Rekorde und mehr</div>${rek.map(t => `<div style="margin:5px 0">${t}</div>`).join("")}</section>` : "";
+  const hinweis = [];
+  if (r.gt < r.d) hinweis.push(`Fahrten aus ${r.gt} von ${r.d} Diensten`);
+  if (r.km != null) hinweis.push("Kilometer grob aus den Linienwegen");
+  return wahl + kopf + `<div class="kacheln">${kacheln}</div>` + puenkt + linien + monate + arten + busse + rekorde +
+    (hinweis.length ? `<div class="klein" style="margin:-4px 2px 12px">${hinweis.join(" · ")}.</div>` : "");
+}
+function verbindeJahr() {
+  document.querySelectorAll("[data-jahr]").forEach(k => k.addEventListener("click", () => { jahrWahl = Number(k.dataset.jahr); zeichne(); }));
 }
 
 // ───────── Linienkarte (alle Linien, aus linien.json) ─────────
@@ -1241,6 +1343,13 @@ function zeichne() {
     verbindeTabs();
     verbindeLinien();
     linienKarteZeichnen();
+    return;
+  }
+  if (ansichtJetzt === "jahr") {
+    document.getElementById("inhalt").innerHTML = tabs + jahrKarten() +
+      `<footer>Aus den Dienstplänen und Wagenkarten, von der App jeden Tag neu gerechnet${festStand()}.</footer>`;
+    verbindeTabs();
+    verbindeJahr();
     return;
   }
   if (ansichtJetzt === "woche") {
